@@ -231,5 +231,88 @@ class TestPause(unittest.TestCase):
         notify.assert_called_once()
 
 
+class TestTokenWatch(unittest.TestCase):
+    CFG = dict(CFG, slack={"admin_user_ids": ["UADMIN"]})
+    NOW = poller.datetime(2026, 11, 30, 4, 0, tzinfo=poller.timezone.utc)
+
+    @staticmethod
+    def http_error(code):
+        return poller.urllib.error.HTTPError("u", code, "x", {}, None)
+
+    def watch(self, state, poll_errors=0, token_info=None, error=None, notify_error=None):
+        with mock.patch("gitlab_client.get_token_self",
+                        side_effect=error, return_value=token_info) as api, \
+             mock.patch.object(poller, "notify_slack", side_effect=notify_error) as notify:
+            poller.watch_token(self.CFG, state, poll_errors, self.NOW)
+        return api, notify
+
+    def test_a_401_alerts_the_channel_once_with_the_admins_tagged(self):
+        state = {}
+        _, notify = self.watch(state, poll_errors=4, error=self.http_error(401))
+        notify.assert_called_once()
+        self.assertIn("gitlab_token", notify.call_args.args[1])
+        self.assertIn("<@UADMIN>", notify.call_args.args[1])
+        _, notify = self.watch(state, poll_errors=4, error=self.http_error(401))
+        notify.assert_not_called()
+
+    def test_recovery_is_announced_and_rearms_the_alert(self):
+        state = {}
+        self.watch(state, poll_errors=4, error=self.http_error(401))
+        _, notify = self.watch(state, token_info={"expires_at": "2027-11-30"})
+        notify.assert_called_once()
+        self.assertIn("恢復", notify.call_args.args[1])
+        _, notify = self.watch(state, poll_errors=4, error=self.http_error(401))
+        notify.assert_called_once()
+
+    def test_a_network_outage_is_not_reported_as_a_bad_token(self):
+        _, notify = self.watch({}, poll_errors=4, error=poller.urllib.error.URLError("down"))
+        notify.assert_not_called()
+
+    def test_a_failed_alert_is_retried_next_run(self):
+        state = {}
+        self.watch(state, poll_errors=4, error=self.http_error(401),
+                   notify_error=RuntimeError("slack down"))
+        _, notify = self.watch(state, poll_errors=4, error=self.http_error(401))
+        notify.assert_called_once()
+
+    def test_warns_once_a_day_within_seven_days_of_expiry(self):
+        state = {}
+        _, notify = self.watch(state, token_info={"expires_at": "2026-12-07"})
+        notify.assert_called_once()
+        self.assertIn("2026-12-07", notify.call_args.args[1])
+        self.assertIn("<@UADMIN>", notify.call_args.args[1])
+        api, notify = self.watch(state, token_info={"expires_at": "2026-12-07"})
+        api.assert_not_called()
+        notify.assert_not_called()
+
+    def test_no_warning_far_from_expiry_or_without_one(self):
+        for info in ({"expires_at": "2026-12-08"}, {"expires_at": None}):
+            _, notify = self.watch({}, token_info=info)
+            notify.assert_not_called()
+
+    def test_a_healthy_poll_checks_expiry_only_once_a_day(self):
+        state = {}
+        self.watch(state, token_info={"expires_at": "2027-11-30"})
+        api, _ = self.watch(state, token_info={"expires_at": "2027-11-30"})
+        api.assert_not_called()
+
+    def test_an_unexpected_api_error_is_not_retried_every_minute(self):
+        state = {}
+        with self.assertLogs("mr_sentinel.poller", "ERROR"):
+            _, notify = self.watch(state, error=self.http_error(404))
+        notify.assert_not_called()
+        api, _ = self.watch(state, token_info={"expires_at": "2027-11-30"})
+        api.assert_not_called()
+
+    def test_run_once_runs_the_watch_with_the_poll_result(self):
+        with mock.patch.object(poller, "poll_opened", return_value=({}, 4)), \
+             mock.patch.object(poller, "load_state", return_value={"seen": {}}), \
+             mock.patch.object(poller, "save_state"), \
+             mock.patch.object(poller.overrides, "load", return_value={}), \
+             mock.patch.object(poller, "watch_token") as watch:
+            poller.run_once(dict(CFG), mock.Mock(), dry_run=False)
+        self.assertEqual(watch.call_args.args[2], 4)
+
+
 if __name__ == "__main__":
     unittest.main()

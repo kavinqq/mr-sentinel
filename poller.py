@@ -20,6 +20,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import blocks
+import commands
 import gitlab_client
 import overrides
 import review_common
@@ -28,6 +29,7 @@ import slack_client
 from sentinel_config import OVERRIDES_PATH, SCRIPT_DIR, load_config, load_state, save_state
 
 SEEN_RETENTION_DAYS = 7
+TOKEN_EXPIRY_WARN_DAYS = 7
 
 log = logging.getLogger("mr_sentinel.poller")
 
@@ -152,6 +154,58 @@ def maybe_spawn_review(config: dict, mr: dict, project_path: str, thread_ts: str
                             blocks.rerun_buttons(project_path, mr["iid"], label="🔁 重審"))
 
 
+def watch_token(config: dict, state: dict, poll_errors: int, now: datetime) -> None:
+    """Tell the channel when the GitLab token stops working, works again, or is
+    about to expire. Mutates state["token"]; an alert that fails to send is retried."""
+    watch = state.setdefault("token", {})
+    today = now.date().isoformat()
+    if not poll_errors and not watch.get("invalid_since") and watch.get("checked_on") == today:
+        return
+    try:
+        info = gitlab_client.get_token_self(config["gitlab_url"], config["gitlab_token"])
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            if not watch.get("invalid_since") and _say_token(
+                    config, ":warning: GitLab token 失效(401),MR 通知和 review 都停了。"
+                            "請更新 `config.json` 的 `gitlab_token`。"):
+                watch["invalid_since"] = now.isoformat()
+            return
+        # 404/403 here means this GitLab cannot report token expiry, not a dead token
+        log.error("token expiry check failed, retrying tomorrow: %s", exc)
+        watch["checked_on"] = today
+        return
+    except (urllib.error.URLError, OSError) as exc:
+        log.warning("token check skipped (GitLab unreachable): %s", exc)
+        return
+
+    if watch.get("invalid_since"):
+        if not _say_token(config, ":white_check_mark: GitLab token 已恢復,MR 通知和 review 繼續運作。",
+                          mention=False):
+            return
+        watch.pop("invalid_since")
+    watch["checked_on"] = today
+    expires_at = info.get("expires_at")
+    if not expires_at:
+        return
+    days_left = (datetime.fromisoformat(expires_at).date() - now.date()).days
+    if days_left <= TOKEN_EXPIRY_WARN_DAYS and watch.get("warned_on") != today and _say_token(
+            config, f":hourglass: GitLab token 將在 {expires_at} 到期(剩 {days_left} 天),"
+                    f"到期後 MR 通知和 review 會停擺，請先換新 token。"):
+        watch["warned_on"] = today
+
+
+def _say_token(config: dict, text: str, mention: bool = True) -> bool:
+    admins = commands.admins(config.get("slack", {}))
+    if mention and admins:
+        text += "\ncc " + " ".join(f"<@{uid}>" for uid in admins)
+    try:
+        notify_slack(config, text)
+    except (urllib.error.URLError, RuntimeError):
+        log.exception("token alert not sent, retrying next run")
+        return False
+    return True
+
+
 # ---------- main flow ----------
 
 
@@ -259,6 +313,7 @@ def run_once(config: dict, state_path: Path, dry_run: bool) -> int:
     state["poll_errors"] = poll_errors
     state["opened_count"] = len(opened_ids)
     state["held_while_paused"] = held
+    watch_token(config, state, poll_errors, now)
     if not poll_errors:
         # prune only on a fully-successful poll: a failed source would make its
         # still-opened MRs look gone and eligible for premature pruning

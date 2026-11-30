@@ -29,6 +29,10 @@ def get_current_user(base: str, token: str) -> dict:
     return json.loads(_call(f"{base}/api/v4/user", token))
 
 
+def get_token_self(base: str, token: str) -> dict:
+    return json.loads(_call(f"{base}/api/v4/personal_access_tokens/self", token))
+
+
 def list_opened_mrs(base: str, token: str, project, per_page: int = 100) -> list:
     params = urllib.parse.urlencode(
         {"state": "opened", "per_page": str(per_page), "order_by": "created_at", "sort": "asc"}
