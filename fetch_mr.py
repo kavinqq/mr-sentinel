@@ -73,32 +73,74 @@ def _has_commit(local: str, sha: str | None) -> bool:
     return bool(sha) and _git(local, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
 
-def _hunks(patch: bytes) -> str:
-    """Every hunk of the patch, headers dropped (GitLab's `diff` starts at the first
-    hunk); "" when git shows no hunk (binary, pure rename or mode only). One path can
-    have two sections, e.g. a symlink replaced by a file."""
-    text = patch.decode("utf-8", "replace")
+_C_ESCAPES = {7: b"\\a", 8: b"\\b", 9: b"\\t", 10: b"\\n", 11: b"\\v", 12: b"\\f",
+              13: b"\\r", 34: b'\\"', 92: b"\\\\"}
+
+
+def _git_quoted(path: bytes) -> bytes:
+    """How git writes a path in a patch header with core.quotePath=false."""
+    if not any(b < 32 or b in (34, 92, 127) for b in path):
+        return path
+    return b'"' + b"".join(_C_ESCAPES.get(b) or (b"\\%03o" % b if b < 32 or b == 127 else bytes([b]))
+                          for b in path) + b'"'
+
+
+def _sections(patch: bytes) -> list[bytes]:
+    return [b"diff --git " + s for s in (b"\n" + patch).split(b"\ndiff --git ")[1:]]
+
+
+def _hunks(sections: list[bytes]) -> str:
+    """Every hunk, headers dropped (GitLab's `diff` starts at the first hunk); "" when
+    git shows no hunk (binary, pure rename or mode only)."""
     hunks = []
-    for section in ("\n" + text).split("\ndiff --git ")[1:]:
-        at = section.find("\n@@")
+    for section in sections:
+        text = section.decode("utf-8", "replace")
+        at = text.find("\n@@")
         if at >= 0:
-            hunks.append(section[at + 1:])
+            hunks.append(text[at + 1:])
     return "".join(hunks)
 
 
-def _file_patch(local: str, base: str, head: str, change: dict) -> bytes | None:
-    """The patch of this change's path alone. A pathspec also matches everything
-    under a directory of that name (file `rules` deleted, `rules/check.py` added),
-    so that is excluded. A rename is paired with -M at 1% so git reports it as GitLab
-    did; a moved submodule then needs no submodule objects."""
+def _file_patch(local: str, base: str, head: str, change: dict) -> list[bytes] | None:
+    """The patch sections of this change's own paths (one path can have two: a
+    symlink replaced by a file). A pathspec also matches everything under a
+    directory of that name (file `rules` deleted, `rules/check.py` added), so the
+    sections are picked by header. A rename is paired with -M at 1% so git reports
+    it as GitLab did. Output options and quoting are pinned, so no clone config
+    (noprefix, diff.submodule=log, textconv, relative, quotePath) changes them."""
     old = change.get("old_path") or change.get("new_path")
     new = change.get("new_path") or change.get("old_path")
     paths = list(dict.fromkeys((old, new)))
-    out = _git(local, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+    out = _git(local, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+               "--no-textconv", "--no-relative", "--submodule=short",
+               "--src-prefix=a/", "--dst-prefix=b/",
                "--find-renames=1%" if old != new else "--no-renames", base, head, "--",
-               *(f":(literal){p}" for p in paths),
-               *(f":(exclude,literal){p}/" for p in paths))
-    return out.stdout if out.returncode == 0 else None
+               *(f":(literal){p}" for p in paths))
+    if out.returncode != 0:
+        return None
+
+    def header(a: str, b: str) -> bytes:
+        return (b"diff --git " + _git_quoted(b"a/" + a.encode("utf-8", "surrogateescape"))
+                + b" " + _git_quoted(b"b/" + b.encode("utf-8", "surrogateescape")))
+    wanted = {header(old, new)} | {header(p, p) for p in paths}
+
+    def under_a_directory_of_ours(first_line: bytes) -> bool:
+        for p in paths:
+            inner = _git_quoted(b"a/" + p.encode("utf-8", "surrogateescape") + b"/").strip(b'"')
+            if first_line.startswith((b"diff --git " + inner, b'diff --git "' + inner)):
+                return True
+        return False
+
+    mine, unexplained = [], False
+    for section in _sections(out.stdout):
+        first = section.split(b"\n", 1)[0]
+        if first in wanted:
+            mine.append(section)
+        elif not under_a_directory_of_ours(first):
+            unexplained = True
+    # git showed a change under these paths that reads as no file we know: fail closed
+    # rather than report the file as having nothing to review
+    return None if unexplained else mine
 
 
 def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict] | None:
@@ -107,10 +149,9 @@ def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict
     if out.returncode != 0:
         return None
     seen = {c.get("new_path") or c.get("old_path") for c in listed}
-    try:
-        fields = out.stdout.decode("utf-8").split("\0")
-    except UnicodeDecodeError:
-        return None           # mr_context.json cannot hold the path: fail closed
+    # surrogateescape keeps a non-UTF-8 name intact until the noise filter has had
+    # its say: a skipped .png must not fail the MR
+    fields = [f.decode("utf-8", "surrogateescape") for f in out.stdout.split(b"\0")]
     extra, k = [], 0
     while k < len(fields) and fields[k]:
         status = fields[k]
@@ -121,7 +162,13 @@ def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict
             k += 2
         if new not in seen:
             extra.append({"new_path": new, "old_path": old, "diff": ""})
-    return review_common.filter_noise_changes(extra)
+    kept = review_common.filter_noise_changes(extra)
+    try:
+        for c in kept:
+            (c["new_path"] + c["old_path"]).encode("utf-8")
+    except UnicodeEncodeError:
+        return None           # mr_context.json cannot hold the path: fail closed
+    return kept
 
 
 def fill_missing_diffs(ctx: dict, local: str | None) -> list[str] | None:
@@ -157,10 +204,10 @@ def fill_missing_diffs(ctx: dict, local: str | None) -> list[str] | None:
             # each one changes the file count, so the caller re-plans the depth
             filled += [c["new_path"] for c in extra]
         for change in missing:
-            patch = _file_patch(local, base, head, change)
-            if patch is None:
+            sections = _file_patch(local, base, head, change)
+            if sections is None:
                 return None
-            diff = _hunks(patch)
+            diff = _hunks(sections)
             path = change.get("new_path") or change.get("old_path")
             if diff:
                 change["diff"] = diff

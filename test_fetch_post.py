@@ -163,6 +163,19 @@ class TestFillMissingDiffs(unittest.TestCase):
                "changes": [{"old_path": "a.ts", "new_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]}
         self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, repo.path))
 
+    def test_overflow_skips_a_noise_file_whose_name_is_not_utf8(self):
+        repo = Repo(self)
+        base = repo.commit({"a.ts": "x\n"})
+        blob = repo.git("hash-object", "-w", "--stdin", input="png\n")
+        name = os.fsdecode(b"icon-\xff.png")
+        repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        repo.git("commit", "-q", "-m", "c")
+        head = repo.git("rev-parse", "HEAD")
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "overflow": True, "stats": {},
+               "changes": [{"old_path": "a.ts", "new_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+x\n"}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), [])
+
     def test_overflow_without_a_clone_fails_closed(self):
         ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@\n+x\n"}])
         ctx["overflow"] = True
@@ -218,6 +231,31 @@ class TestFillMissingDiffsPaths(unittest.TestCase):
         self.assertIn("-old rules", ctx["changes"][0]["diff"])
         self.assertNotIn("print(1)", ctx["changes"][0]["diff"])
 
+    def test_a_file_moved_into_a_directory_of_its_own_name_keeps_the_new_code(self):
+        repo = Repo(self)
+        base = repo.commit({"rules": "old\n"})
+        repo.git("mv", "rules", "tmp")
+        repo.git("commit", "-q", "-m", "c")
+        head = repo.commit({"tmp": None, "rules/check.py": "old\nnew line\n"})
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "rules", "new_path": "rules/check.py", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["rules/check.py"])
+        self.assertIn("+new line", ctx["changes"][0]["diff"])
+
+    def test_a_submodule_bump_is_a_hunk_whatever_the_clone_config(self):
+        repo = Repo(self)
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib/sub")
+        repo.git("commit", "-q", "-m", "sub")
+        base = repo.git("rev-parse", "HEAD")
+        repo.git("update-index", "--cacheinfo", f"160000,{'2' * 40},lib/sub")
+        repo.git("commit", "-q", "-m", "bump")
+        head = repo.git("rev-parse", "HEAD")
+        repo.git("config", "diff.submodule", "log")
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "lib/sub", "new_path": "lib/sub", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["lib/sub"])
+        self.assertIn("+Subproject commit " + "2" * 40, ctx["changes"][0]["diff"])
+
     def test_a_moved_submodule_needs_no_submodule_objects(self):
         repo = Repo(self)
         gitlink = "1" * 40
@@ -249,6 +287,17 @@ class TestFillMissingDiffsPaths(unittest.TestCase):
         filled, changes = self.fill(("src/i.ts", "src/i.ts"))
         self.assertEqual(filled, ["src/i.ts"])
         self.assertIn("+B\n", changes[0]["diff"])
+
+    def test_a_name_git_quotes_in_the_header_still_fills(self):
+        repo = Repo(self)
+        base = repo.commit({'say "hi".ts': "a\n", "tab\tname.ts": "a\n"})
+        head = repo.commit({'say "hi".ts': "b\n", "tab\tname.ts": "b\n"})
+        for name in ('say "hi".ts', "tab\tname.ts"):
+            with self.subTest(name=name):
+                ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+                       "stats": {}, "changes": [{"old_path": name, "new_path": name, "diff": ""}]}
+                self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), [name])
+                self.assertIn("+b", ctx["changes"][0]["diff"])
 
     def test_bytes_that_are_not_utf8_do_not_break_the_fill(self):
         filled, changes = self.fill(("big5.txt", "big5.txt"))
