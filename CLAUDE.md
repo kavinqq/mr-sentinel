@@ -71,10 +71,12 @@ adversarial two-model AI code review (see README.md and docs/ARCHITECTURE.md).
 
 - **GitLab's /changes API returns an empty diff for every `collapsed` file**, not
   only huge ones (pocketexplorer !535: 23 of 116 files empty, 43% of the changed lines
-  unseen; a 2026-12-03 audit found 135 of 595 reviewed MRs hit). After the worktree is
-  ready the reviewer fills them from the clone (`fetch_mr.fill_missing_diffs`,
-  `start...head`) and re-plans the depth; if the clone cannot, the review fails closed
-  ("diff 不完整").
+  unseen; a 2026-12-03 audit found 135 of 595 reviewed MRs hit), and with `overflow`
+  it leaves files out. After the worktree is ready the reviewer (and the appeal's deep
+  confirmation) fills them from the clone (`fetch_mr.fill_missing_diffs`,
+  `base_sha..head_sha`, a rename as old blob vs new blob, raw text — no textconv) and
+  re-plans the depth. If the clone cannot, the general review does not run ("diff 不完整",
+  status failed, never green in between) but the final gates still do.
 - **`prompts/focus.md` is the review's list of known blind spots**, distilled from
   `review_misses.md` (local, gitignored). Capped at `MAX_FOCUS_ITEMS` (owner's call,
   2026-12-03: a long rule list makes the review worse) — a new lesson replaces or
