@@ -926,6 +926,9 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
             print("mode     :", mode)
             print("worktree :", wt)
             print("stats    :", ctx["stats"])
+            if diff_incomplete:
+                print("diff     : incomplete — GitLab dropped diffs the clone cannot fill")
+                return 1
             return 0
 
         scopes: dict = {}
@@ -987,7 +990,9 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
         # an ungated review leaves no verdict: if the MR is retargeted to a main
         # branch later, _release_blocker must not read "not applicable" as "passed"
         guard_record = outcome.record(head_sha, ctx.get("target_branch")) if gated else None
-        if gated:
+        # an unfinished review is never green, not even between two status writes:
+        # GitLab can merge on a passing pipeline in that gap
+        if gated and result is not None:
             _set_status(config, project_path, head_sha, ref, web_url, *final_gates.status(outcome))
         if result is None:
             posted = _post_gate_findings(config, engine, project_path, iid, ctx, gate_findings)

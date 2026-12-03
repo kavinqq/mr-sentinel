@@ -1,6 +1,7 @@
 """Fetch MR diff + metadata, drop noise files, and produce the context the AI engine reads."""
 import argparse
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -84,14 +85,27 @@ def _hunks(patch: bytes) -> str:
 
 
 def _file_patch(local: str, base: str, head: str, change: dict) -> bytes | None:
-    old, new = change.get("old_path"), change.get("new_path")
-    if old and new and old != new:
-        args = ["diff", "--no-color", "--no-ext-diff", f"{base}:{old}", f"{head}:{new}"]
-    else:
-        args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", base, head,
-                "--", f":(literal){new or old}"]
-    out = _git(local, *args)
-    return out.stdout if out.returncode == 0 else None
+    """This change's own section of the patch, b"" when git shows it no change.
+
+    A pathspec also matches everything under a directory of that name (a file
+    `rules` deleted, `rules/check.py` added), so the section is picked by its
+    header. A rename is paired with -M at 1% so git reports it as GitLab did; a
+    moved submodule then needs no submodule objects. None when the output has
+    sections but none is this file's (fail closed rather than guess)."""
+    old, new = change.get("old_path") or change.get("new_path"), change.get("new_path") or change.get("old_path")
+    renamed = old != new
+    out = _git(local, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+               "--find-renames=1%" if renamed else "--no-renames", base, head, "--",
+               *dict.fromkeys(f":(literal){p}" for p in (old, new)))
+    if out.returncode != 0:
+        return None
+    if not out.stdout:
+        return b""
+    header = os.fsencode(f"diff --git a/{old} b/{new}")
+    for section in (b"\n" + out.stdout).split(b"\ndiff --git ")[1:]:
+        if b"diff --git " + section.split(b"\n", 1)[0] == header:
+            return b"diff --git " + section
+    return None
 
 
 def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict] | None:
@@ -100,7 +114,8 @@ def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict
     if out.returncode != 0:
         return None
     seen = {c.get("new_path") or c.get("old_path") for c in listed}
-    fields = out.stdout.decode("utf-8", "replace").split("\0")
+    # os.fsdecode keeps undecodable bytes, so the path round-trips into git unchanged
+    fields = [os.fsdecode(f) for f in out.stdout.split(b"\0")]
     extra, k = [], 0
     while k < len(fields) and fields[k]:
         status = fields[k]
@@ -144,14 +159,18 @@ def fill_missing_diffs(ctx: dict, local: str | None) -> list[str] | None:
                 return None
             ctx["changes"].extend(extra)
             missing += extra
+            # each one changes the file count, so the caller re-plans the depth
+            filled += [c["new_path"] for c in extra]
         for change in missing:
             patch = _file_patch(local, base, head, change)
             if patch is None:
                 return None
             diff = _hunks(patch)
+            path = change.get("new_path") or change.get("old_path")
             if diff:
                 change["diff"] = diff
-                filled.append(change.get("new_path") or change.get("old_path"))
+                if path not in filled:
+                    filled.append(path)
     except (OSError, subprocess.SubprocessError):
         return None
     files, lines = review_common.diff_stats(ctx["changes"])

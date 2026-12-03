@@ -1024,12 +1024,20 @@ class TestFinalGatesInReview(ReviewHarness, unittest.TestCase):
         m["fetch_mr"].fill_missing_diffs.return_value = None
         rc = reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
         self.assertEqual(rc, 1)
-        self.assertEqual(self.statuses(m)[-1], "failed")
+        self.assertEqual(self.statuses(m), ["pending", "failed"])    # never green in between
         self.assertIn("diff 不完整", self.said(m))
         m["engines"].get_engine.return_value.run_review.assert_not_called()
         reviewer.final_gates.run.assert_called_once()
         self.assertEqual([f["gate"] for f in self.posted(m)], ["release_guard"])
         m["try_auto_merge"].assert_not_called()
+
+    def test_dry_run_reports_a_diff_the_clone_cannot_fill_as_a_failure(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        m = self.patches(d.name, outcome())
+        m["fetch_mr"].fill_missing_diffs.return_value = None
+        with mock.patch("builtins.print"):
+            self.assertEqual(reviewer.run_review("g/app", 5, 100, self.CFG, {}, True), 1)
 
     def test_filled_diffs_can_raise_the_review_depth(self):
         d = tempfile.TemporaryDirectory()

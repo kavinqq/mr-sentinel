@@ -612,6 +612,15 @@ class TestSettledAs(unittest.TestCase):
         self.assertEqual(rc.not_yet_raised(found, [self.thread(fixed)], 42, version="h2:main"), found)
         self.assertEqual(rc.not_yet_raised(found, [self.thread(fixed)], 42), found)
 
+    def test_a_fix_on_this_version_never_hides_the_same_title_on_another_line(self):
+        """Codex re-review 2026-12-03: a second missing timeout further down the file
+        is another defect, not the fixed one."""
+        fixed = {"id": 3, "author": {"id": 42},
+                 "body": rc.appeal_reply_body("accept", "已改", "m", fixed=True, judged_on="h1:main")}
+        elsewhere = [{"file": "a.py", "line": 75, "title": "x"}]
+        self.assertEqual(rc.not_yet_raised(elsewhere, [self.thread(fixed)], 42, version="h1:main"),
+                         elsewhere)
+
     def test_fixed_verdicts_are_read_from_the_engine(self):
         result = {"verdicts": [{"id": "a", "verdict": "accept", "reason": "r", "fixed": True},
                                {"id": "b", "verdict": "accept", "reason": "r"},

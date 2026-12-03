@@ -414,25 +414,30 @@ def not_yet_raised(findings: list, discussions: list[dict], user_id, head: str |
     The line alone never matches — a new problem on an answered line must still be
     raised. `head` limits it to threads a final gate posted for that head, whose
     verdict holds per head. A fix confirmed on `version` (mr_version) counts as
-    raised there: code that has not moved cannot have undone it."""
+    raised there, on its own line only: code that has not moved cannot have undone
+    it, but the same title elsewhere in the file is another defect."""
     raised = []
     for discussion in discussions:
         if discussion_status(discussion, user_id) in (None, "unanswered"):
             continue
         if head is not None and gate_head(discussion) != head:
             continue
-        if (settled_as(discussion, user_id) in ("fixed", "unknown")
-                and (version is None or _verdict_version(discussion, user_id) != version)):
-            continue          # raised again = the fix was undone; it must get through
+        line = None
+        if settled_as(discussion, user_id) in ("fixed", "unknown"):
+            if version is None or _verdict_version(discussion, user_id) != version:
+                continue      # raised again = the fix was undone; it must get through
+            line = ((_human_notes(discussion)[0].get("position") or {}).get("new_line")
+                    or "unplaced")
         first = _human_notes(discussion)[0]
-        raised.append(((first.get("position") or {}).get("new_path"), first.get("body") or ""))
+        raised.append(((first.get("position") or {}).get("new_path"), first.get("body") or "", line))
 
     def seen(f) -> bool:
         title, file = f.get("title"), f.get("file")
         # a finding GitLab refused inline went up as a plain note naming the file in its body
         return bool(title) and any(
             title in body and (path == file if path else not file or f"`{file}" in body)
-            for path, body in raised)
+            and (line is None or line == f.get("line"))
+            for path, body, line in raised)
     return [f for f in findings if not seen(f)]
 
 

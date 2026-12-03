@@ -134,6 +134,18 @@ class TestFillMissingDiffs(unittest.TestCase):
         self.assertEqual(sorted(c["new_path"] for c in ctx["changes"]), ["a.ts", "gone.ts", "new.ts"])
         self.assertEqual(ctx["stats"]["files"], 3)
 
+    def test_overflow_counts_a_left_out_file_without_hunks_as_filled(self):
+        """It changes the file count, so the review depth must be re-planned."""
+        repo = Repo(self)
+        base = repo.commit({"a.ts": "x\n", "b.ts": "same\n"})
+        repo.git("mv", "b.ts", "c.ts")
+        head = repo.commit({"a.ts": "y\n"})
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "overflow": True, "stats": {},
+               "changes": [{"old_path": "a.ts", "new_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["c.ts"])
+        self.assertEqual(ctx["stats"]["files"], 2)
+
     def test_overflow_without_a_clone_fails_closed(self):
         ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@\n+x\n"}])
         ctx["overflow"] = True
@@ -177,6 +189,31 @@ class TestFillMissingDiffsPaths(unittest.TestCase):
         filled, changes = self.fill(("src/[id].ts", "src/[id].ts"))
         self.assertIn("+A\n", changes[0]["diff"])
         self.assertNotIn("+B\n", changes[0]["diff"])
+
+    def test_a_deleted_file_replaced_by_a_directory_gets_only_its_own_hunks(self):
+        repo = Repo(self)
+        base = repo.commit({"rules": "old rules\n"})
+        repo.commit({"rules": None})
+        head = repo.commit({"rules/check.py": "print(1)\n"})
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "rules", "new_path": "rules", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["rules"])
+        self.assertIn("-old rules", ctx["changes"][0]["diff"])
+        self.assertNotIn("print(1)", ctx["changes"][0]["diff"])
+
+    def test_a_moved_submodule_needs_no_submodule_objects(self):
+        repo = Repo(self)
+        gitlink = "1" * 40
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{gitlink},lib/sub")
+        repo.git("commit", "-q", "-m", "sub")
+        base = repo.git("rev-parse", "HEAD")
+        repo.git("update-index", "--force-remove", "lib/sub")
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{gitlink},vendor/sub")
+        repo.git("commit", "-q", "-m", "move")
+        head = repo.git("rev-parse", "HEAD")
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "lib/sub", "new_path": "vendor/sub", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), [])
 
     def test_bytes_that_are_not_utf8_do_not_break_the_fill(self):
         filled, changes = self.fill(("big5.txt", "big5.txt"))
