@@ -101,28 +101,60 @@ def _hunks(sections: list[bytes]) -> str:
     return "".join(hunks)
 
 
+def _tree_entry(local: str, rev: str, path: str) -> tuple[str, str] | None:
+    """(mode, object id) of `path` at `rev`, None when it is not there."""
+    out = _git(local, "ls-tree", "-z", rev, "--", path)
+    for entry in out.stdout.split(b"\0") if out.returncode == 0 else []:
+        meta, _, name = entry.partition(b"\t")
+        if name.decode("utf-8", "surrogateescape") == path:
+            mode, _, sha = meta.decode().split(" ")
+            return mode, sha
+    return None
+
+
+GITLINK = "160000"
+
+
+def _rename_patch(local: str, base: str, head: str, old: str, new: str) -> list[bytes] | None:
+    """Old blob against new blob, as GitLab pairs them: no rename detection that could
+    pair either file with a third one. A submodule compares the commits it points at
+    (its objects need not be in the clone)."""
+    before, after = _tree_entry(local, base, old), _tree_entry(local, head, new)
+    if before is None or after is None:
+        return None
+    if GITLINK in (before[0], after[0]):
+        if before == after:
+            return []
+        return [b"diff --git a/%s b/%s\n@@ -1 +1 @@\n-Subproject commit %s\n+Subproject commit %s\n"
+                % (old.encode("utf-8", "surrogateescape"), new.encode("utf-8", "surrogateescape"),
+                   before[1].encode(), after[1].encode())]
+    out = _git(local, "diff", "--no-color", "--no-ext-diff", "--no-relative",
+               f"{base}:{old}", f"{head}:{new}")
+    return _sections(out.stdout) if out.returncode == 0 else None
+
+
 def _file_patch(local: str, base: str, head: str, change: dict) -> list[bytes] | None:
     """The patch sections of this change's own paths (one path can have two: a
     symlink replaced by a file). A pathspec also matches everything under a
     directory of that name (file `rules` deleted, `rules/check.py` added), so the
-    sections are picked by header. A rename is paired with -M at 1% so git reports
-    it as GitLab did. Output options and quoting are pinned, so no clone config
-    (noprefix, diff.submodule=log, textconv, relative, quotePath) changes them."""
+    sections are picked by header. Output options and quoting are pinned, so no
+    clone config (noprefix, diff.submodule=log, relative, quotePath) changes them;
+    textconv stays on, it makes a UTF-16 script readable."""
     old = change.get("old_path") or change.get("new_path")
     new = change.get("new_path") or change.get("old_path")
-    paths = list(dict.fromkeys((old, new)))
+    if old != new:
+        return _rename_patch(local, base, head, old, new)
+    paths = [old]
     out = _git(local, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-               "--no-textconv", "--no-relative", "--submodule=short",
-               "--src-prefix=a/", "--dst-prefix=b/",
-               "--find-renames=1%" if old != new else "--no-renames", base, head, "--",
-               *(f":(literal){p}" for p in paths))
+               "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+               "--no-renames", base, head, "--", f":(literal){old}")
     if out.returncode != 0:
         return None
 
     def header(a: str, b: str) -> bytes:
         return (b"diff --git " + _git_quoted(b"a/" + a.encode("utf-8", "surrogateescape"))
                 + b" " + _git_quoted(b"b/" + b.encode("utf-8", "surrogateescape")))
-    wanted = {header(old, new)} | {header(p, p) for p in paths}
+    wanted = {header(old, old)}
 
     def under_a_directory_of_ours(first_line: bytes) -> bool:
         for p in paths:

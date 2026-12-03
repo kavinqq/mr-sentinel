@@ -256,6 +256,41 @@ class TestFillMissingDiffsPaths(unittest.TestCase):
         self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["lib/sub"])
         self.assertIn("+Subproject commit " + "2" * 40, ctx["changes"][0]["diff"])
 
+    def test_two_crossing_renames_each_get_their_own_content(self):
+        """Codex 2026-12-03: rename detection over two paths paired the wrong files."""
+        repo = Repo(self)
+        usage = "".join(f"usage line {n}\n" for n in range(20))
+        launch = "".join(f"launch step {n}\n" for n in range(10))
+        fast = "".join(f"fast step {n}\n" for n in range(10))
+        # the new `cli` is more like `cli/usage` than like `bin/launch`, its real origin
+        base = repo.commit({"bin/launch": launch + usage, "cli/usage": usage + "x\n"})
+        (Path(repo.path) / "tools").mkdir()
+        repo.git("mv", "cli/usage", "tools/usage")
+        (Path(repo.path) / "cli").rmdir()
+        repo.git("mv", "bin/launch", "cli")
+        head = repo.commit({"cli": fast + usage + "x\n"})
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "bin/launch", "new_path": "cli", "diff": ""},
+                                        {"old_path": "cli/usage", "new_path": "tools/usage", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["cli"])
+        self.assertIn("-launch step 0", ctx["changes"][0]["diff"])
+        self.assertIn("+fast step 0", ctx["changes"][0]["diff"])
+        self.assertEqual(ctx["changes"][1]["diff"], "")
+
+    def test_a_moved_and_bumped_submodule_is_a_hunk(self):
+        repo = Repo(self)
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib/sub")
+        repo.git("commit", "-q", "-m", "sub")
+        base = repo.git("rev-parse", "HEAD")
+        repo.git("update-index", "--force-remove", "lib/sub")
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{'2' * 40},vendor/sub")
+        repo.git("commit", "-q", "-m", "move")
+        head = repo.git("rev-parse", "HEAD")
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "lib/sub", "new_path": "vendor/sub", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["vendor/sub"])
+        self.assertIn("+Subproject commit " + "2" * 40, ctx["changes"][0]["diff"])
+
     def test_a_moved_submodule_needs_no_submodule_objects(self):
         repo = Repo(self)
         gitlink = "1" * 40
