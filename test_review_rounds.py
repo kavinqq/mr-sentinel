@@ -49,8 +49,8 @@ def edit(text: str, line: int, new: str) -> str:
     return "".join(rows)
 
 
-def finding(file, line, title="財力門檻比例寫死", **extra):
-    return {"severity": "medium", "title": title, "file": file, "line": line, **extra}
+def finding(file, line, title="財力門檻比例寫死", severity="low", **extra):
+    return {"severity": severity, "title": title, "file": file, "line": line, **extra}
 
 
 class TestChangedSince(unittest.TestCase):
@@ -202,6 +202,19 @@ class TestSplit(unittest.TestCase):
 
     def test_a_line_the_model_gave_as_text_still_counts(self):
         self.assertEqual(self.split([finding(FINANCIAL, "21", "text line")]), (["text line"], []))
+
+    def test_a_medium_or_high_finding_on_untouched_code_is_still_posted(self):
+        # pocketexplorer !535: round 2 found a medium (#re-login removed, 4 callers
+        # silently broken) on head.html, unchanged since round 1; held back, auto-merged
+        kept, dropped = self.split([finding(NAVBAR, 215, "medium", severity="medium"),
+                                    finding(FINANCIAL, 232, "high", severity="high"),
+                                    finding(FINANCIAL, 232, "low", severity="low")])
+        self.assertEqual((kept, dropped), (["medium", "high"], ["low"]))
+
+    def test_a_finding_without_a_severity_is_treated_as_low(self):
+        f = finding(NAVBAR, 215, "no severity")
+        del f["severity"]
+        self.assertEqual(self.split([f]), ([], ["no severity"]))
 
 
 class TestCarriedFiles(unittest.TestCase):

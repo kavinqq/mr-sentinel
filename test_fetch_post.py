@@ -8,6 +8,7 @@ from unittest import mock
 
 import fetch_mr
 import post_comment
+from test_review_rounds import Repo
 
 FAKE_CHANGES = {
     "title": "Fix login bug",
@@ -61,6 +62,59 @@ class TestBuildContext(unittest.TestCase):
             p = pathlib.Path(d) / "mr_context.json"
             fetch_mr.write_context(p, ctx)
             self.assertEqual(json.loads(p.read_text())["iid"], 45)
+
+
+class TestFillMissingDiffs(unittest.TestCase):
+    """GitLab's /changes API returns an empty `diff` for files past its size limits
+    (pocketexplorer !535: 23 of 116 files, ModifyAccounts.tsx among them), so the
+    review never saw those changes. They are filled from the clone instead."""
+
+    def setUp(self):
+        self.repo = Repo(self)
+        self.start = self.repo.commit({"a.ts": "one\ntwo\nthree\n", "b.ts": "keep\n",
+                                       "gone.ts": "bye\n"})
+        self.repo.git("checkout", "-q", "-b", "mr")
+        self.head = self.repo.commit({"a.ts": "one\nTWO\nthree\n", "gone.ts": None,
+                                      "new.ts": "hello\n"})
+        self.repo.git("checkout", "-q", "main")
+        self.repo.commit({"b.ts": "target moved on\n"})   # must not leak into the MR diff
+
+    def ctx(self, changes, start=None):
+        return {"diff_refs": {"base_sha": self.start, "start_sha": start or self.start,
+                              "head_sha": self.head},
+                "target_branch": "main", "changes": changes, "stats": {"files": len(changes), "lines": 0}}
+
+    def test_empty_api_diffs_are_filled_from_the_clone(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": ""},
+                        {"new_path": "gone.ts", "old_path": "gone.ts", "diff": None},
+                        {"new_path": "new.ts", "old_path": "new.ts", "diff": "@@ -0,0 +1 @@\n+hello\n"}])
+        filled = fetch_mr.fill_missing_diffs(ctx, self.repo.path)
+        self.assertEqual(filled, ["a.ts", "gone.ts"])
+        diffs = {c["new_path"]: c["diff"] for c in ctx["changes"]}
+        self.assertTrue(diffs["a.ts"].startswith("@@"))
+        self.assertIn("-two\n+TWO\n", diffs["a.ts"])
+        self.assertIn("-bye", diffs["gone.ts"])
+        self.assertEqual(diffs["new.ts"], "@@ -0,0 +1 @@\n+hello\n")    # API diff kept
+        self.assertEqual(ctx["stats"], {"files": 3, "lines": 4})
+
+    def test_the_target_moving_on_does_not_enter_the_diff(self):
+        main_tip = self.repo.git("rev-parse", "main")
+        ctx = self.ctx([{"new_path": "b.ts", "old_path": "b.ts", "diff": ""}], start=main_tip)
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, self.repo.path), [])
+        self.assertEqual(ctx["changes"][0]["diff"], "")
+
+    def test_nothing_to_fill_touches_nothing(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@\n+x\n"}])
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, None), [])
+
+    def test_a_commit_the_clone_lacks_fails_closed(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": ""}])
+        ctx["diff_refs"]["head_sha"] = "f" * 40
+        self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, self.repo.path))
+
+    def test_no_clone_with_an_empty_diff_fails_closed(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": ""}])
+        self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, None))
 
 
 class FakeGitlab:

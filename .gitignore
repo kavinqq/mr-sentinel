@@ -4,6 +4,8 @@ config.json
 # personal local runbook (contains company-specific details)
 本機使用說明.md
 本機使用說明.html
+# bugs the review missed, with company-specific evidence
+review_misses.md
 deploy/local/
 
 # verdict images are the operator's own pick (may not be redistributable);

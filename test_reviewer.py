@@ -468,6 +468,7 @@ class TestCrashAfterCompletion(unittest.TestCase):
             gl.get_current_user.return_value = {"id": 7}
             gl.get_award_emojis.return_value = []
             fm.build_context.return_value = ctx
+            fm.fill_missing_diffs.return_value = []
             pc.post_findings.return_value = 0
             with self.assertLogs("mr_sentinel.reviewer", "ERROR"):
                 rc = reviewer.run_review("g/app", 5, 100, cfg, {}, False)
@@ -616,6 +617,7 @@ class ReviewHarness:
         m["gitlab_client"].get_award_emojis.return_value = []
         m["gitlab_client"].list_discussions.return_value = []
         m["fetch_mr"].build_context.return_value = self.CTX
+        m["fetch_mr"].fill_missing_diffs.return_value = []
         m["gitlab_client"].get_project.return_value = {"default_branch": "master"}
         m["post_comment"].post_findings.side_effect = lambda *a, **k: len(a[4])
         return m
@@ -1012,6 +1014,34 @@ class TestFinalGatesInReview(ReviewHarness, unittest.TestCase):
         m["_slack_say"].assert_not_called()                      # only the completion message
         self.assertIn("1 comment", m["_slack_say_verdict"].call_args.args[1])
         m["try_auto_merge"].assert_not_called()
+
+    def test_an_empty_diff_the_clone_cannot_fill_fails_the_review(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        m = self.patches(d.name, outcome())
+        m["fetch_mr"].fill_missing_diffs.return_value = None
+        rc = reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.statuses(m), ["pending", "failed"])
+        self.assertIn("diff", self.said(m))
+        m["engines"].get_engine.assert_not_called()
+        m["try_auto_merge"].assert_not_called()
+
+    def test_filled_diffs_can_raise_the_review_depth(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        m = self.patches(d.name, outcome())
+        ctx = {**self.CTX, "stats": {"files": 2, "lines": 10}}
+        m["fetch_mr"].build_context.return_value = ctx
+
+        def fill(c, local):
+            c["stats"] = {"files": 2, "lines": 5000}
+            return ["big.tsx"]
+        m["fetch_mr"].fill_missing_diffs.side_effect = fill
+        with mock.patch.object(reviewer, "_review_with_confirmation",
+                               return_value=({"findings": []}, "deep")) as confirm:
+            reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
+        self.assertEqual(confirm.call_args.args[1], "deep")
 
     def test_worktree_failure_marks_the_head_failed(self):
         d = tempfile.TemporaryDirectory()
@@ -1503,7 +1533,7 @@ class TestLaterRoundsInReview(ReviewHarness, unittest.TestCase):
                 for f in json.loads(line)["findings"]]
 
     ON_CHANGE = {"severity": "medium", "title": "財力門檻比例寫死在畫面", "line": 20}
-    UNTOUCHED = {"severity": "medium", "title": "元件測試連結靠建置參數", "line": 215}
+    UNTOUCHED = {"severity": "low", "title": "元件測試連結靠建置參數", "line": 215}
 
     def findings(self):
         return [{**self.ON_CHANGE, "file": self.FINANCIAL}, {**self.UNTOUCHED, "file": self.NAVBAR}]
@@ -1571,11 +1601,26 @@ class TestLaterRoundsInReview(ReviewHarness, unittest.TestCase):
         self.assertEqual(len(self.posted(m)), 2)
         self.assertIn("history", logs)
 
+    def test_round_two_still_posts_a_medium_finding_on_untouched_code(self):
+        """pocketexplorer !535: a medium held back in round 2 let the MR auto-merge."""
+        self.last_round(self.h1)
+        medium = {**self.UNTOUCHED, "severity": "medium", "file": self.NAVBAR}
+        m, _ = self.review([{**self.ON_CHANGE, "file": self.FINANCIAL}, medium])
+        self.assertEqual(self.titles(m), sorted([self.ON_CHANGE["title"], medium["title"]]))
+        self.assertEqual(self.held_back(), [])
+
+    def test_the_gate_still_posts_a_high_guard_finding_on_untouched_code(self):
+        self.last_round(self.h1)
+        leak = {**LEAK, "file": self.NAVBAR, "line": 215}
+        m, _ = self.review([], gates=outcome(guard=[leak]))
+        self.assertEqual([f["gate"] for f in self.posted(m)], ["release_guard"])
+        self.assertEqual(self.held_back(), [])
+
     def test_the_gate_holds_back_new_guard_findings_but_never_rule_hits(self):
         """A rule hit the review did not post holds the merge on its own (_release_blocker)."""
         self.last_round(self.h1)
         hit = {**GATE_HIT, "file": self.NAVBAR, "line": 210, "hit_lines": [210]}
-        leak = {**LEAK, "file": self.NAVBAR, "line": 215}
+        leak = {**LEAK, "severity": "low", "file": self.NAVBAR, "line": 215}
         m, _ = self.review([], gates=outcome(rule=[hit], guard=[leak]))
         self.assertEqual([f["gate"] for f in self.posted(m)], ["artifact"])
         self.assertEqual(reviewer.read_review_meta(self.work)["guard"]["leaks"], 1)

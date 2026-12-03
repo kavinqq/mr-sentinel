@@ -1,9 +1,11 @@
 """Fetch MR diff + metadata, drop noise files, and produce the context the AI engine reads."""
 import argparse
 import json
+import subprocess
 import time
 from pathlib import Path
 
+import artifact_gate
 import gitlab_client
 import review_common
 
@@ -55,6 +57,49 @@ def build_context(base: str, token: str, project, iid) -> dict:
         ],
         "stats": {"files": files, "lines": lines},
     }
+
+
+def fill_missing_diffs(ctx: dict, local: str | None) -> list[str] | None:
+    """Fill in place every change whose API `diff` came back empty, from the clone.
+
+    GitLab's /changes API returns an empty diff for every file it marks `collapsed`,
+    not only huge ones (pocketexplorer !535: 23 of 116 files, so the review never
+    saw ModifyAccounts.tsx change). The
+    diff is `start...head` (from the merge base, like GitLab's), with git's default
+    context. Returns the paths filled; a file git shows no hunk for (binary, rename
+    or mode only) stays empty. None when the clone cannot produce it — the caller
+    fails closed rather than review an MR it cannot see whole.
+    """
+    missing = [c for c in ctx["changes"] if not c.get("diff")]
+    if not missing:
+        return []
+    refs = ctx.get("diff_refs") or {}
+    start, head = refs.get("start_sha") or refs.get("base_sha"), refs.get("head_sha")
+    if not (local and start and head):
+        return None
+    filled = []
+    try:
+        if not artifact_gate._has_commit(local, start) and ctx.get("target_branch"):
+            artifact_gate._git(local, "fetch", "-q", "origin", ctx["target_branch"])
+        if not (artifact_gate._has_commit(local, start) and artifact_gate._has_commit(local, head)):
+            return None
+        for change in missing:
+            paths = sorted({p for p in (change.get("old_path"), change.get("new_path")) if p})
+            out = artifact_gate._git(local, "diff", "--no-color", "--no-ext-diff", "--no-renames",
+                                     f"{start}...{head}", "--", *paths)
+            if out.returncode != 0:
+                return None
+            text = out.stdout
+            body = 0 if text.startswith("@@") else text.find("\n@@") + 1
+            if body == 0 and not text.startswith("@@"):
+                continue                            # no hunk: binary, rename or mode only
+            change["diff"] = text[body:]                # GitLab's diff starts at the first hunk
+            filled.append(change.get("new_path") or change.get("old_path"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    files, lines = review_common.diff_stats(ctx["changes"])
+    ctx["stats"] = {"files": files, "lines": lines}
+    return filled
 
 
 def write_context(path, ctx: dict) -> None:

@@ -48,7 +48,9 @@ adversarial two-model AI code review (see README.md and docs/ARCHITECTURE.md).
   reopened on GitLab so its unresolved-thread count shows what is left.
   First round strictest, later rounds only on what changed (owner's call,
   2026-11-07, after !60): every round still reads the whole MR, but from the
-  second completed round on, a *new* AI-review or release-guard finding is posted
+  second completed round on, a *new low* AI-review or release-guard finding is posted
+  (medium and high are always posted — owner's call 2026-12-01, after pocketexplorer
+  !535 held back a medium in round 2 and auto-merged; `review_rounds.ALWAYS_POSTED`)
   only if it lands on code changed since `review_meta.json` `last_round` (the last
   round that finished with every comment posted); otherwise it is logged and
   appended to `reviews/<mr_id>/suppressed_findings.jsonl`, never posted, so never
@@ -67,6 +69,12 @@ adversarial two-model AI code review (see README.md and docs/ARCHITECTURE.md).
   detection or periodic full-tree scans — an unrequested `branch_guard.py` once announced
   "watching" to 13 projects on Slack and had to be removed.
 
+- **GitLab's /changes API returns an empty diff for every `collapsed` file**, not
+  only huge ones (pocketexplorer !535: 23 of 116 files empty, 43% of the changed lines
+  unseen; a 2026-12-03 audit found 135 of 595 reviewed MRs hit). After the worktree is
+  ready the reviewer fills them from the clone (`fetch_mr.fill_missing_diffs`,
+  `start...head`) and re-plans the depth; if the clone cannot, the review fails closed
+  ("diff 不完整").
 - Schedulers (launchd/cron) run with a **minimal PATH**: plists must use absolute
   interpreter paths, and external CLIs are resolved via `engines.resolve_cli()`.
 - `config.json`, `state.json`, `bot_state.json`, `overrides.json`,

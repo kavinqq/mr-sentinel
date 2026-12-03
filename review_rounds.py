@@ -1,7 +1,8 @@
 """Later review rounds: every round still reads the whole MR, but from the second
-completed round on, a finding nobody raised before is posted only where the code
+completed round on, a low finding nobody raised before is posted only where the code
 changed since that round (owner's call, 2026-11-07, after !60's gate gave 7, 8,
-then 12 comments on one commit). The first round is the strict one.
+then 12 comments on one commit). Medium and high are always posted (2026-12-01,
+pocketexplorer !535). The first round is the strict one.
 
 Not a chained, diff-only review (that was tried and dropped): nothing here narrows
 what the model reads, so a missed round, a race or a reverted fix cannot hide
@@ -195,12 +196,20 @@ def lands_on_change(finding: dict, changed: dict) -> bool:
     return lines is None or any(abs(line - n) <= TOUCH_MARGIN for n in lines)
 
 
+# a medium or high finding is posted wherever it lands (owner's call, 2026-12-01,
+# after pocketexplorer !535: round 2 held back a medium on code unchanged since
+# round 1 — a removed element four callers still used — and the MR auto-merged).
+# Only low findings wait for their code to change.
+ALWAYS_POSTED = frozenset({"high", "medium"})
+
+
 def split(findings: list, scope: Scope) -> tuple[list, list]:
     """(posted, held back). A finding about no file at all is always posted: nothing
     ties it to a part of the code, and it may be about the change as a whole."""
     kept, held = [], []
     for f in findings:
-        new_and_elsewhere = (f.get("file") and f["file"] not in scope.carried
+        new_and_elsewhere = (f.get("severity") not in ALWAYS_POSTED
+                             and f.get("file") and f["file"] not in scope.carried
                              and not lands_on_change(f, scope.changed))
         (held if new_and_elsewhere else kept).append(f)
     return kept, held

@@ -871,11 +871,28 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
     elif not dry_run:
         _clear_ungated_status(base, token, project_path, head_sha, ref, web_url)
     local, failure = prepare_worktree(project_path, iid, head_sha, wt, review_cfg)
+    if not failure:
+        # GitLab drops the diff of large files; review what the MR really changed
+        filled = fetch_mr.fill_missing_diffs(ctx, local)
+        if filled is None:
+            log.error("MR !%s: empty API diffs the clone cannot fill", iid)
+            _remove_worktree(local, wt)
+            failure = "diff"
+        elif filled:
+            log.info("MR !%s: %d empty API diff(s) filled from the clone: %s", iid,
+                     len(filled), ", ".join(filled))
+            if force_mode not in ("lite", "deep"):
+                replanned, why = review_common.plan_review(
+                    ctx["stats"]["files"], ctx["stats"]["lines"], review_cfg)
+                if replanned != mode:
+                    log.info("MR !%s: %s review after filling diffs (%s)", iid, replanned, why)
+                    mode = replanned
     if failure:
         if not dry_run:
             reason = {"no_clone": f"local clone not found for {project_path}",
                       "fetch": "git fetch failed",
-                      "worktree": "worktree setup failed"}[failure]
+                      "worktree": "worktree setup failed",
+                      "diff": "GitLab 回的 diff 不完整,clone 也補不出來"}[failure]
             # the MR is already claimed (:eyes:) and will never be retried;
             # every failure branch must produce a human-visible signal
             if gated:
