@@ -13,5 +13,5 @@ One finding per independently fixable defect; one root cause with several conseq
 
 Severity is strict and needs a concrete, reproducible scenario at every level:
 - high: real exploitation / data loss or corruption / cross-user contamination / core flow broken for most users / irreversible migration / service down under normal load / CI green on a security, data-integrity or core-flow defect.
-- medium: a common input, state, client or load produces the failure; a clear acceptance criterion of a common flow is missed.
+- medium: a common input, state, client or load produces the failure; a clear acceptance criterion of a common flow is missed; or one bad row or value takes down a whole page, list or batch rather than only itself.
 - low: a narrow, recoverable case with a visible, concrete effect. "Might be nice" is not low — it is dropped.

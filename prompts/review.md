@@ -19,7 +19,8 @@ You are reviewing a GitLab merge request.
    correctness bugs → security (authz/IDOR/injection/PII leaks) → data loss →
    race conditions → and only then maintainability. Use Read/Grep against the
    checkout at `__WORKTREE__` to verify context (do callers depend on the old
-   behavior? is this an existing convention of the codebase?).
+   behavior? is this an existing convention of the codebase?). Then go through
+   "## Known blind spots" below.
 3. Produce CANDIDATE findings. Each finding:
    {"severity": "high"|"medium"|"low",
     "category": one of the 8 keys in "## Categories" below, by its rules,
@@ -46,6 +47,9 @@ __VETTING__
    {"mr": {"project": <copy from context>, "iid": <copy>, "diff_refs": <copy verbatim>},
     "findings": [ ...sorted findings... ]}
 7. Finally print exactly one summary line, e.g.: done high=1 medium=2 low=0
+
+## Known blind spots
+__FOCUS__
 
 ## Categories
 __TAXONOMY__

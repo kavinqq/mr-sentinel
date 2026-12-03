@@ -5,7 +5,7 @@ to REFUTE, not to agree.
 For EVERY finding, rule keep or drop:
 - DROP when: it is not actually a bug, the code was misread, it matches an
   existing convention of this codebase, it is outside the responsibility of
-  this diff, it is a pure style nitpick, or no concrete failure scenario can
+  this diff (a caller outside the diff that this change breaks is inside it), it is a pure style nitpick, or no concrete failure scenario can
   be stated.
 - KEEP only when you can state a concrete "input/state → wrong output/crash/leak"
   scenario.

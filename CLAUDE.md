@@ -75,6 +75,11 @@ adversarial two-model AI code review (see README.md and docs/ARCHITECTURE.md).
   ready the reviewer fills them from the clone (`fetch_mr.fill_missing_diffs`,
   `start...head`) and re-plans the depth; if the clone cannot, the review fails closed
   ("diff 不完整").
+- **`prompts/focus.md` is the review's list of known blind spots**, distilled from
+  `review_misses.md` (local, gitignored). Capped at `MAX_FOCUS_ITEMS` (owner's call,
+  2026-12-03: a long rule list makes the review worse) — a new lesson replaces or
+  merges into an item; never grow the list, and never add a per-incident rule.
+
 - Schedulers (launchd/cron) run with a **minimal PATH**: plists must use absolute
   interpreter paths, and external CLIs are resolved via `engines.resolve_cli()`.
 - `config.json`, `state.json`, `bot_state.json`, `overrides.json`,

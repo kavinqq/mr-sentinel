@@ -57,6 +57,16 @@ def language_name(code: str) -> str:
     return LANGUAGE_NAMES.get(code, code)
 
 
+# owner's call 2026-12-03: a long list of review rules backfires; a new lesson
+# replaces or merges into an item instead of growing the list
+MAX_FOCUS_ITEMS = 6
+
+
+def focus() -> str:
+    """prompts/focus.md: the known blind spots, distilled from bugs earlier reviews missed."""
+    return (PROMPTS_DIR / "focus.md").read_text().strip()
+
+
 def taxonomy() -> str:
     """prompts/taxonomy.md: the one definition of the 8 categories + severity bar."""
     return (Path(__file__).resolve().parent.parent / "prompts" / "taxonomy.md").read_text().strip()
@@ -72,6 +82,7 @@ def render_prompt(template: str, language: str, worktree: str,
     return (template
             .replace("__VETTING__", vetting)
             .replace("__TAXONOMY__", taxonomy())
+            .replace("__FOCUS__", focus())
             .replace("__LANGUAGE__", language_name(language))
             .replace("__WORKTREE__", worktree)
             .replace("__CONTEXT_FILE__", context_file)

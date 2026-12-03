@@ -76,6 +76,23 @@ class TestPromptRendering(unittest.TestCase):
                 self.assertIn(f"- {key}:", out, (name, key))
             self.assertNotIn("code_smell", out, name)
 
+    def test_scan_prompts_get_the_known_blind_spots(self):
+        focus = claude_engine.focus()
+        self.assertTrue(focus)
+        for name in ("review.md", "codex_scan.md"):
+            tpl = (pathlib.Path(claude_engine.__file__).resolve().parent.parent / "prompts" / name).read_text()
+            out = claude_engine.render_prompt(tpl, "en", "/wt", "c.json", "o.json", "v")
+            self.assertNotIn("__FOCUS__", out, name)
+            self.assertIn(focus, out, name)
+
+    def test_blind_spots_stay_few(self):
+        # owner's call 2026-12-03: a long rule list makes the review worse, so the
+        # list is capped — a new lesson replaces or merges into an item
+        items = [line for line in claude_engine.focus().splitlines()
+                 if line.split(".", 1)[0].isdigit()]
+        self.assertGreater(len(items), 0)
+        self.assertLessEqual(len(items), claude_engine.MAX_FOCUS_ITEMS)
+
     def test_language_name_fallback_is_raw_code(self):
         self.assertEqual(claude_engine.language_name("xx-YY"), "xx-YY")
 

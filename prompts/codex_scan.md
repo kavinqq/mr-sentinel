@@ -18,7 +18,8 @@ You are reviewing a GitLab merge request.
    correctness bugs → security (authz/IDOR/injection/PII leaks) → data loss →
    race conditions → and only then maintainability. Inspect files under
    `__WORKTREE__` to verify context (do callers depend on the old behavior?
-   is this an existing convention of the codebase?).
+   is this an existing convention of the codebase?). Then go through
+   "## Known blind spots" below.
 3. Produce candidate findings.
 
 ## Output
@@ -33,6 +34,9 @@ Reply with JSON ONLY (no prose, no code fences):
 - "category" follows "## Categories" below.
 - "line" must be a new-file line number that appears in a changed hunk; otherwise null.
 - Never invent problems just to have output. A clean MR gets {"findings": []}.
+
+## Known blind spots
+__FOCUS__
 
 ## Categories
 __TAXONOMY__
