@@ -128,7 +128,7 @@ def _rename_patch(local: str, base: str, head: str, old: str, new: str) -> list[
         return [b"diff --git a/%s b/%s\n@@ -1 +1 @@\n-Subproject commit %s\n+Subproject commit %s\n"
                 % (old.encode("utf-8", "surrogateescape"), new.encode("utf-8", "surrogateescape"),
                    before[1].encode(), after[1].encode())]
-    out = _git(local, "diff", "--no-color", "--no-ext-diff", "--no-relative",
+    out = _git(local, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
                f"{base}:{old}", f"{head}:{new}")
     return _sections(out.stdout) if out.returncode == 0 else None
 
@@ -138,15 +138,16 @@ def _file_patch(local: str, base: str, head: str, change: dict) -> list[bytes] |
     symlink replaced by a file). A pathspec also matches everything under a
     directory of that name (file `rules` deleted, `rules/check.py` added), so the
     sections are picked by header. Output options and quoting are pinned, so no
-    clone config (noprefix, diff.submodule=log, relative, quotePath) changes them;
-    textconv stays on, it makes a UTF-16 script readable."""
+    clone config (noprefix, diff.submodule=log, textconv, relative, quotePath)
+    changes them: the text is GitLab's raw text, what the review would have got.
+    (2026-12-03: none of the review clones configures a textconv.)"""
     old = change.get("old_path") or change.get("new_path")
     new = change.get("new_path") or change.get("old_path")
     if old != new:
         return _rename_patch(local, base, head, old, new)
     paths = [old]
     out = _git(local, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-               "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+               "--no-textconv", "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
                "--no-renames", base, head, "--", f":(literal){old}")
     if out.returncode != 0:
         return None
