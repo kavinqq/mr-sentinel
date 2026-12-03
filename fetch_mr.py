@@ -5,7 +5,6 @@ import subprocess
 import time
 from pathlib import Path
 
-import artifact_gate
 import gitlab_client
 import review_common
 
@@ -51,6 +50,8 @@ def build_context(base: str, token: str, project, iid) -> dict:
         "source_branch": raw.get("source_branch"),
         "target_branch": raw.get("target_branch"),
         "diff_refs": raw["diff_refs"],
+        # GitLab left files out of `changes` entirely: fill_missing_diffs adds them
+        "overflow": bool(raw.get("overflow")),
         "changes": [
             {"new_path": c.get("new_path"), "old_path": c.get("old_path"), "diff": c.get("diff")}
             for c in changes
@@ -59,42 +60,98 @@ def build_context(base: str, token: str, project, iid) -> dict:
     }
 
 
+GIT_TIMEOUT = 120
+
+
+def _git(local: str, *args: str) -> subprocess.CompletedProcess:
+    """Bytes, not text: a Big5 or Latin-1 file must not crash the fill."""
+    return subprocess.run(["git", "-C", local, *args], capture_output=True,
+                          timeout=GIT_TIMEOUT)
+
+
+def _has_commit(local: str, sha: str | None) -> bool:
+    return bool(sha) and _git(local, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def _hunks(patch: bytes) -> str:
+    """GitLab's `diff` starts at the first hunk header; "" when git shows no hunk
+    (binary, pure rename or mode only)."""
+    text = patch.decode("utf-8", "replace")
+    if text.startswith("@@"):
+        return text
+    at = text.find("\n@@")
+    return text[at + 1:] if at >= 0 else ""
+
+
+def _file_patch(local: str, base: str, head: str, change: dict) -> bytes | None:
+    old, new = change.get("old_path"), change.get("new_path")
+    if old and new and old != new:
+        args = ["diff", "--no-color", "--no-ext-diff", f"{base}:{old}", f"{head}:{new}"]
+    else:
+        args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", base, head,
+                "--", f":(literal){new or old}"]
+    out = _git(local, *args)
+    return out.stdout if out.returncode == 0 else None
+
+
+def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict] | None:
+    """The files GitLab's `overflow` dropped from /changes, noise excluded."""
+    out = _git(local, "diff", "--name-status", "-z", "-M", base, head)
+    if out.returncode != 0:
+        return None
+    seen = {c.get("new_path") or c.get("old_path") for c in listed}
+    fields = out.stdout.decode("utf-8", "replace").split("\0")
+    extra, k = [], 0
+    while k < len(fields) and fields[k]:
+        status = fields[k]
+        if status[0] in "RC":
+            old, new, k = fields[k + 1], fields[k + 2], k + 3
+        else:
+            old = new = fields[k + 1]
+            k += 2
+        if new not in seen:
+            extra.append({"new_path": new, "old_path": old, "diff": ""})
+    return review_common.filter_noise_changes(extra)
+
+
 def fill_missing_diffs(ctx: dict, local: str | None) -> list[str] | None:
     """Fill in place every change whose API `diff` came back empty, from the clone.
 
     GitLab's /changes API returns an empty diff for every file it marks `collapsed`,
     not only huge ones (pocketexplorer !535: 23 of 116 files, so the review never
-    saw ModifyAccounts.tsx change). The
-    diff is `start...head` (from the merge base, like GitLab's), with git's default
-    context. Returns the paths filled; a file git shows no hunk for (binary, rename
-    or mode only) stays empty. None when the clone cannot produce it — the caller
-    fails closed rather than review an MR it cannot see whole.
+    saw ModifyAccounts.tsx change), and with `overflow` it leaves files out entirely;
+    those are added. The diff is `base_sha..head_sha`, GitLab's own MR diff. Returns
+    the paths filled; a file git shows no hunk for stays empty. None when the clone
+    cannot produce it — the caller fails closed rather than review an MR it cannot
+    see whole.
     """
     missing = [c for c in ctx["changes"] if not c.get("diff")]
-    if not missing:
+    if not missing and not ctx.get("overflow"):
         return []
     refs = ctx.get("diff_refs") or {}
-    start, head = refs.get("start_sha") or refs.get("base_sha"), refs.get("head_sha")
-    if not (local and start and head):
+    base, head = refs.get("base_sha"), refs.get("head_sha")
+    if not (local and base and head):
         return None
     filled = []
     try:
-        if not artifact_gate._has_commit(local, start) and ctx.get("target_branch"):
-            artifact_gate._git(local, "fetch", "-q", "origin", ctx["target_branch"])
-        if not (artifact_gate._has_commit(local, start) and artifact_gate._has_commit(local, head)):
+        if not _has_commit(local, base) and ctx.get("target_branch"):
+            _git(local, "fetch", "-q", "origin", ctx["target_branch"])
+        if not (_has_commit(local, base) and _has_commit(local, head)):
             return None
-        for change in missing:
-            paths = sorted({p for p in (change.get("old_path"), change.get("new_path")) if p})
-            out = artifact_gate._git(local, "diff", "--no-color", "--no-ext-diff", "--no-renames",
-                                     f"{start}...{head}", "--", *paths)
-            if out.returncode != 0:
+        if ctx.get("overflow"):
+            extra = _left_out(local, base, head, ctx["changes"])
+            if extra is None:
                 return None
-            text = out.stdout
-            body = 0 if text.startswith("@@") else text.find("\n@@") + 1
-            if body == 0 and not text.startswith("@@"):
-                continue                            # no hunk: binary, rename or mode only
-            change["diff"] = text[body:]                # GitLab's diff starts at the first hunk
-            filled.append(change.get("new_path") or change.get("old_path"))
+            ctx["changes"].extend(extra)
+            missing += extra
+        for change in missing:
+            patch = _file_patch(local, base, head, change)
+            if patch is None:
+                return None
+            diff = _hunks(patch)
+            if diff:
+                change["diff"] = diff
+                filled.append(change.get("new_path") or change.get("old_path"))
     except (OSError, subprocess.SubprocessError):
         return None
     files, lines = review_common.diff_stats(ctx["changes"])

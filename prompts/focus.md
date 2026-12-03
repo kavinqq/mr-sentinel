@@ -20,9 +20,9 @@ concrete scenario verified in the checkout.
    writes, queries, validates or renders the same value and check they agree —
    including readers that will crash on a value they do not know.
 5. Framework semantics, not intent. Apply the documented behaviour of what the
-   diff configures: argparse `%`-formats help text, Django `RunPython` runs in a
-   transaction (MySQL DDL inside it fails), DRF content negotiation can answer
-   406, React hook dependency arrays, Python regex `$` matches before a trailing
-   newline.
+   diff configures: argparse `%`-formats help text, Django `RunPython` is atomic
+   unless the migration or operation says `atomic=False` (check before claiming
+   MySQL DDL inside it fails), DRF content negotiation can answer 406, React hook
+   dependency arrays, Python regex `$` matches before a trailing newline.
 6. Edge inputs on every new validation or parser: empty, whitespace-only, None,
    trailing newline, duplicates, maximum length.

@@ -169,6 +169,10 @@ def _deep_gate(config, project, iid, work, wt, wt_sha) -> tuple[str, dict] | Non
     head_sha = ctx["diff_refs"]["head_sha"]
     if head_sha != wt_sha:
         return None
+    # GitLab drops the diff of collapsed files: a clean pass over them would merge unseen code
+    if fetch_mr.fill_missing_diffs(ctx, str(wt)) is None:
+        log.error("MR !%s: deep confirmation cannot see the whole diff", iid)
+        return None
     me = gitlab_client.get_current_user(base, token)["id"]
     answered = gitlab_client.list_discussions(base, token, project, iid)
     ctx_path, out_path = work / DEEP_GATE_CONTEXT, work / DEEP_GATE_FINDINGS
@@ -181,7 +185,10 @@ def _deep_gate(config, project, iid, work, wt, wt_sha) -> tuple[str, dict] | Non
         return None
     result = json.loads(out_path.read_text())
     if isinstance(result, dict) and isinstance(result.get("findings"), list):
-        result["findings"] = review_common.not_yet_raised(result["findings"], answered, me)
+        result["findings"] = review_common.not_yet_raised(
+            result["findings"], answered, me,
+            version=review_common.mr_version({"sha": head_sha,
+                                              "target_branch": ctx.get("target_branch")}))
     return head_sha, result
 
 

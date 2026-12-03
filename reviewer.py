@@ -871,13 +871,15 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
     elif not dry_run:
         _clear_ungated_status(base, token, project_path, head_sha, ref, web_url)
     local, failure = prepare_worktree(project_path, iid, head_sha, wt, review_cfg)
+    diff_incomplete = False
     if not failure:
-        # GitLab drops the diff of large files; review what the MR really changed
+        # GitLab drops the diff of collapsed files; review what the MR really changed
         filled = fetch_mr.fill_missing_diffs(ctx, local)
         if filled is None:
+            # no review of an MR it cannot see whole, but the gates read the clone
+            # themselves and must still run (they are the last check before release)
             log.error("MR !%s: empty API diffs the clone cannot fill", iid)
-            _remove_worktree(local, wt)
-            failure = "diff"
+            diff_incomplete = True
         elif filled:
             log.info("MR !%s: %d empty API diff(s) filled from the clone: %s", iid,
                      len(filled), ", ".join(filled))
@@ -891,8 +893,7 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
         if not dry_run:
             reason = {"no_clone": f"local clone not found for {project_path}",
                       "fetch": "git fetch failed",
-                      "worktree": "worktree setup failed",
-                      "diff": "GitLab 回的 diff 不完整,clone 也補不出來"}[failure]
+                      "worktree": "worktree setup failed"}[failure]
             # the MR is already claimed (:eyes:) and will never be retried;
             # every failure branch must produce a human-visible signal
             if gated:
@@ -911,6 +912,8 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
         # and decide on a deep confirmation from what is actually new
         answered = gitlab_client.list_discussions(base, token, project_path, iid)
         settled = review_common.already_raised(answered, me["id"])
+        version = review_common.mr_version({"sha": head_sha,
+                                            "target_branch": ctx.get("target_branch")})
         fetch_mr.write_context(ctx_path, {**ctx, "already_raised": settled})
         if out_path.exists():
             out_path.unlink()
@@ -947,14 +950,16 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
                 # never "no findings": that would read as a clean review and could merge
                 log.error("engine output for MR !%s (%s) has no findings list", iid, m)
                 return None
-            found["findings"] = review_common.not_yet_raised(found["findings"], answered, me["id"])
+            found["findings"] = review_common.not_yet_raised(found["findings"], answered, me["id"],
+                                                             version=version)
             # held back before the lite pass is judged clean, so a lite pass with only
             # held-back findings still gets its deep confirmation
             found["findings"], held_by_mode[m] = _hold_back(scope_for(m), found["findings"])
             return found
 
         auto_merge = bool(review_cfg.get("auto_merge_on_clean"))
-        result, mode = _review_with_confirmation(run, mode, auto_merge)
+        result, mode = ((None, mode) if diff_incomplete
+                        else _review_with_confirmation(run, mode, auto_merge))
 
         # 6b. the final gates run whatever the review said: they are the last check
         #     before release, so a failed review must not skip them
@@ -978,7 +983,7 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
             held += held_by_mode.get(mode, []) + also_held
         _record_held(work, iid, head_sha, scope, held)
         gate_findings = review_common.not_yet_raised(outcome.findings, answered, me["id"],
-                                                     head=head_sha)
+                                                     head=head_sha, version=version)
         # an ungated review leaves no verdict: if the MR is retargeted to a main
         # branch later, _release_blocker must not read "not applicable" as "passed"
         guard_record = outcome.record(head_sha, ctx.get("target_branch")) if gated else None
@@ -992,8 +997,10 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
                 # a clean gate does not make an unfinished review a passed one
                 _set_status(config, project_path, head_sha, ref, web_url, "failed",
                             "review 沒跑完,請重審")
-            _slack_say(config, f":warning: `{project_path}` MR !{iid}: review 沒跑完 — "
-                               f"按「🔁 再試一次」"
+            _slack_say(config, f":warning: `{project_path}` MR !{iid}: review 沒跑完"
+                               + ("(GitLab 回的 diff 不完整,clone 也補不出來)"
+                                  if diff_incomplete else "")
+                               + " — 按「🔁 再試一次」"
                                + (f";已經發出的 {posted} 則留言如果不用改,回覆理由後按"
                                   f"「{blocks.CHECK_LABEL}」" if posted else "")
                                + f"\n{web_url}", thread_ts,

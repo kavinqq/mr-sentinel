@@ -405,22 +405,24 @@ def collect_appeals(discussions: list[dict], user_id, version: str | None = None
     return appeals, counts
 
 
-def not_yet_raised(findings: list, discussions: list[dict], user_id, head: str | None = None
-                   ) -> list:
+def not_yet_raised(findings: list, discussions: list[dict], user_id, head: str | None = None,
+                   version: str | None = None) -> list:
     """Findings minus those already on the MR as an AI thread someone answered: same
     file and same title. A rerun keeps those threads, so posting again would repeat a
     finding the appeal already settled, or open a second copy.
 
     The line alone never matches — a new problem on an answered line must still be
     raised. `head` limits it to threads a final gate posted for that head, whose
-    verdict holds per head."""
+    verdict holds per head. A fix confirmed on `version` (mr_version) counts as
+    raised there: code that has not moved cannot have undone it."""
     raised = []
     for discussion in discussions:
         if discussion_status(discussion, user_id) in (None, "unanswered"):
             continue
         if head is not None and gate_head(discussion) != head:
             continue
-        if settled_as(discussion, user_id) in ("fixed", "unknown"):
+        if (settled_as(discussion, user_id) in ("fixed", "unknown")
+                and (version is None or _verdict_version(discussion, user_id) != version)):
             continue          # raised again = the fix was undone; it must get through
         first = _human_notes(discussion)[0]
         raised.append(((first.get("position") or {}).get("new_path"), first.get("body") or ""))
@@ -432,6 +434,14 @@ def not_yet_raised(findings: list, discussions: list[dict], user_id, head: str |
             title in body and (path == file if path else not file or f"`{file}" in body)
             for path, body in raised)
     return [f for f in findings if not seen(f)]
+
+
+def _verdict_version(discussion: dict, user_id) -> str | None:
+    """The MR version our latest verdict on the thread was given on."""
+    for note in reversed(_human_notes(discussion)):
+        if is_bot_note(note, user_id) and judged_on(note.get("body")):
+            return judged_on(note.get("body"))
+    return None
 
 
 def already_raised(discussions: list[dict], user_id) -> list[dict]:

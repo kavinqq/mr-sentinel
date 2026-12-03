@@ -55,6 +55,12 @@ class TestBuildContext(unittest.TestCase):
                 fetch_mr.build_context("https://gl", "tok", "group/backend-app", 45)
         self.assertEqual(get.call_count, fetch_mr.DIFF_READY_TRIES)
 
+    def test_keeps_gitlab_saying_it_left_files_out(self):
+        with mock.patch("gitlab_client.get_mr_changes",
+                        return_value={**FAKE_CHANGES, "overflow": True}):
+            ctx = fetch_mr.build_context("https://gl", "tok", "group/backend-app", 45)
+        self.assertTrue(ctx["overflow"])
+
     def test_write_context_roundtrip(self):
         with mock.patch("gitlab_client.get_mr_changes", return_value=FAKE_CHANGES):
             ctx = fetch_mr.build_context("https://gl", "tok", "group/backend-app", 45)
@@ -115,6 +121,67 @@ class TestFillMissingDiffs(unittest.TestCase):
     def test_no_clone_with_an_empty_diff_fails_closed(self):
         ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": ""}])
         self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, None))
+
+    def test_a_start_the_clone_lacks_falls_back_to_the_merge_base(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": ""}], start="e" * 40)
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, self.repo.path), ["a.ts"])
+
+    def test_overflow_adds_the_files_gitlab_left_out(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -2 +2 @@\n-two\n+TWO\n"}])
+        ctx["overflow"] = True
+        filled = fetch_mr.fill_missing_diffs(ctx, self.repo.path)
+        self.assertEqual(sorted(filled), ["gone.ts", "new.ts"])
+        self.assertEqual(sorted(c["new_path"] for c in ctx["changes"]), ["a.ts", "gone.ts", "new.ts"])
+        self.assertEqual(ctx["stats"]["files"], 3)
+
+    def test_overflow_without_a_clone_fails_closed(self):
+        ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@\n+x\n"}])
+        ctx["overflow"] = True
+        self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, None))
+
+
+class TestFillMissingDiffsPaths(unittest.TestCase):
+    """One change gets exactly its own file's hunks (Codex review 2026-12-03)."""
+
+    def setUp(self):
+        self.repo = Repo(self)
+        body = "".join(f"line {n}\n" for n in range(30))
+        self.base = self.repo.commit({"old.ts": body, "moved.ts": "same\n",
+                                      "src/[id].ts": "a\n", "src/i.ts": "b\n",
+                                      "big5.txt": b"\xa4\xa4\xa4\xe5\n"})
+        self.repo.git("mv", "old.ts", "renamed.ts")
+        self.repo.git("mv", "moved.ts", "moved2.ts")
+        self.repo.commit({"renamed.ts": body.replace("line 3\n", "LINE 3\n"),
+                          "src/[id].ts": "A\n", "src/i.ts": "B\n",
+                          "big5.txt": b"\xa4\xa4\xa4\xe5\xff\n"})
+        self.head = self.repo.git("rev-parse", "HEAD")
+
+    def fill(self, *changes):
+        ctx = {"diff_refs": {"base_sha": self.base, "start_sha": self.base, "head_sha": self.head},
+               "target_branch": "main", "stats": {},
+               "changes": [{"old_path": o, "new_path": n, "diff": ""} for o, n in changes]}
+        return fetch_mr.fill_missing_diffs(ctx, self.repo.path), ctx["changes"]
+
+    def test_a_rename_with_edits_is_one_patch_of_the_edits(self):
+        filled, changes = self.fill(("old.ts", "renamed.ts"))
+        self.assertEqual(filled, ["renamed.ts"])
+        self.assertIn("-line 3\n+LINE 3\n", changes[0]["diff"])
+        self.assertNotIn("-line 20", changes[0]["diff"])
+
+    def test_a_pure_rename_stays_empty(self):
+        filled, changes = self.fill(("moved.ts", "moved2.ts"))
+        self.assertEqual(filled, [])
+        self.assertEqual(changes[0]["diff"], "")
+
+    def test_a_path_with_glob_characters_is_taken_literally(self):
+        filled, changes = self.fill(("src/[id].ts", "src/[id].ts"))
+        self.assertIn("+A\n", changes[0]["diff"])
+        self.assertNotIn("+B\n", changes[0]["diff"])
+
+    def test_bytes_that_are_not_utf8_do_not_break_the_fill(self):
+        filled, changes = self.fill(("big5.txt", "big5.txt"))
+        self.assertEqual(filled, ["big5.txt"])
+        self.assertTrue(changes[0]["diff"].startswith("@@"))
 
 
 class FakeGitlab:

@@ -1015,16 +1015,20 @@ class TestFinalGatesInReview(ReviewHarness, unittest.TestCase):
         self.assertIn("1 comment", m["_slack_say_verdict"].call_args.args[1])
         m["try_auto_merge"].assert_not_called()
 
-    def test_an_empty_diff_the_clone_cannot_fill_fails_the_review(self):
+    def test_an_empty_diff_the_clone_cannot_fill_fails_the_review_but_not_the_gates(self):
+        """The gates read the clone themselves: an incomplete API diff must not skip
+        the last check before release (Codex review 2026-12-03)."""
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        m = self.patches(d.name, outcome())
+        m = self.patches(d.name, outcome(guard=[LEAK]))
         m["fetch_mr"].fill_missing_diffs.return_value = None
         rc = reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
         self.assertEqual(rc, 1)
-        self.assertEqual(self.statuses(m), ["pending", "failed"])
-        self.assertIn("diff", self.said(m))
-        m["engines"].get_engine.assert_not_called()
+        self.assertEqual(self.statuses(m)[-1], "failed")
+        self.assertIn("diff 不完整", self.said(m))
+        m["engines"].get_engine.return_value.run_review.assert_not_called()
+        reviewer.final_gates.run.assert_called_once()
+        self.assertEqual([f["gate"] for f in self.posted(m)], ["release_guard"])
         m["try_auto_merge"].assert_not_called()
 
     def test_filled_diffs_can_raise_the_review_depth(self):

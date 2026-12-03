@@ -36,7 +36,7 @@ class Harness:
 
     def __init__(self, discussions, verdicts, engine_rc=0, meta=None, during_run=None,
                  resolve_error=None, deep=CLEAN, deep_rc=0, ctx_head="head2", review_after=False,
-                 **review):
+                 fill=(), **review):
         self.review_after = review_after
         self.discussions = discussions
         self.during_run = during_run          # mutate GitLab while the "model" runs
@@ -47,6 +47,8 @@ class Harness:
         self.deep = deep
         self.deep_rc = deep_rc
         self.ctx_head = ctx_head
+        self.fill = fill              # fill_missing_diffs' answer; None = cannot fill
+        self.fill_calls = []
         self.deep_modes = []
         self.cfg = config(**review)
         self.replies, self.resolved, self.said = [], [], []
@@ -108,6 +110,9 @@ class Harness:
                  mock.patch.object(appeal.history_sync, "sync_mr") as self.history, \
                  mock.patch.object(appeal.fetch_mr, "build_context", return_value={
                      "diff_refs": {"head_sha": self.ctx_head}}), \
+                 mock.patch.object(appeal.fetch_mr, "fill_missing_diffs",
+                                   side_effect=lambda ctx, local: self.fill_calls.append(local)
+                                   or (None if self.fill is None else list(self.fill))), \
                  mock.patch.object(appeal.fetch_mr, "write_context",
                                    side_effect=lambda path, ctx: setattr(self, "written_ctx", ctx)), \
                  mock.patch.object(appeal.engines, "get_engine", return_value=engine):
@@ -262,6 +267,20 @@ class TestRunAppeal(unittest.TestCase):
                 self.assertEqual(h.rc, 0)                       # a warning, not a crash
                 h.merge.assert_not_called()
                 self.assertIn("確認沒跑完", h.said[-1][0])   # not "found 0 problems"
+
+    def test_deep_pass_sees_the_diffs_gitlab_collapsed(self):
+        """Codex review 2026-12-03: the confirmation rebuilt the context from the API
+        and reviewed empty diffs, then merged on a clean result."""
+        h = Harness([disputed("d1")], self.ACCEPT, fill=["big.tsx"],
+                    auto_merge_on_clean=True, meta=self.LITE).run()
+        self.assertEqual(len(h.fill_calls), 1)
+        h.merge.assert_called_once()
+
+    def test_deep_pass_that_cannot_see_the_whole_diff_never_merges(self):
+        h = Harness([disputed("d1")], self.ACCEPT, fill=None,
+                    auto_merge_on_clean=True, meta=self.LITE).run()
+        self.assertEqual(h.deep_modes, [])
+        h.merge.assert_not_called()
 
     def test_head_moved_since_the_appeal_was_judged_skips_the_deep_pass(self):
         h = Harness([disputed("d1")], self.ACCEPT, ctx_head="head3",

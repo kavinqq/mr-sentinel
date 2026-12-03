@@ -91,6 +91,7 @@ class TestPromptRendering(unittest.TestCase):
         items = [line for line in claude_engine.focus().splitlines()
                  if line.split(".", 1)[0].isdigit()]
         self.assertGreater(len(items), 0)
+        self.assertEqual(claude_engine.MAX_FOCUS_ITEMS, 6)    # raising it is the owner's call
         self.assertLessEqual(len(items), claude_engine.MAX_FOCUS_ITEMS)
 
     def test_language_name_fallback_is_raw_code(self):

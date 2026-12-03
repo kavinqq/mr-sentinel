@@ -601,6 +601,17 @@ class TestSettledAs(unittest.TestCase):
         self.assertEqual(rc.not_yet_raised(found, [self.thread(legacy)], 42), found)
         self.assertEqual(rc.not_yet_raised(found, [self.thread(reason)], 42), [])
 
+    def test_a_fix_settled_on_this_very_version_is_not_raised_again(self):
+        """Codex review 2026-12-03: medium/high now post on unchanged code, so a rerun
+        on the version a fix was confirmed on re-posted it. Code that has not moved
+        cannot have undone the fix; another version still lets it through."""
+        fixed = {"id": 3, "author": {"id": 42},
+                 "body": rc.appeal_reply_body("accept", "已改", "m", fixed=True, judged_on="h1:main")}
+        found = [{"file": "a.py", "line": 3, "title": "x"}]
+        self.assertEqual(rc.not_yet_raised(found, [self.thread(fixed)], 42, version="h1:main"), [])
+        self.assertEqual(rc.not_yet_raised(found, [self.thread(fixed)], 42, version="h2:main"), found)
+        self.assertEqual(rc.not_yet_raised(found, [self.thread(fixed)], 42), found)
+
     def test_fixed_verdicts_are_read_from_the_engine(self):
         result = {"verdicts": [{"id": "a", "verdict": "accept", "reason": "r", "fixed": True},
                                {"id": "b", "verdict": "accept", "reason": "r"},
