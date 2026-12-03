@@ -621,6 +621,14 @@ class TestSettledAs(unittest.TestCase):
         self.assertEqual(rc.not_yet_raised(elsewhere, [self.thread(fixed)], 42, version="h1:main"),
                          elsewhere)
 
+    def test_a_fix_on_this_version_without_a_line_still_hides_its_unplaced_copy(self):
+        fixed = {"id": 3, "author": {"id": 42},
+                 "body": rc.appeal_reply_body("accept", "已改", "m", fixed=True, judged_on="h1:main")}
+        unplaced = {"id": "d", "notes": [{"id": 1, "author": {"id": 42}, "body": self.AI + " `a.py`"},
+                                         {"id": 2, "author": {"id": 99}, "body": "已修正"}, fixed]}
+        found = [{"file": "a.py", "line": None, "title": "x"}]
+        self.assertEqual(rc.not_yet_raised(found, [unplaced], 42, version="h1:main"), [])
+
     def test_fixed_verdicts_are_read_from_the_engine(self):
         result = {"verdicts": [{"id": "a", "verdict": "accept", "reason": "r", "fixed": True},
                                {"id": "b", "verdict": "accept", "reason": "r"},

@@ -422,22 +422,23 @@ def not_yet_raised(findings: list, discussions: list[dict], user_id, head: str |
             continue
         if head is not None and gate_head(discussion) != head:
             continue
-        line = None
+        first = _human_notes(discussion)[0]
+        position = first.get("position") or {}
+        same_line = False
         if settled_as(discussion, user_id) in ("fixed", "unknown"):
             if version is None or _verdict_version(discussion, user_id) != version:
                 continue      # raised again = the fix was undone; it must get through
-            line = ((_human_notes(discussion)[0].get("position") or {}).get("new_line")
-                    or "unplaced")
-        first = _human_notes(discussion)[0]
-        raised.append(((first.get("position") or {}).get("new_path"), first.get("body") or "", line))
+            same_line = True
+        raised.append((position.get("new_path"), first.get("body") or "", same_line,
+                       position.get("new_line")))
 
     def seen(f) -> bool:
         title, file = f.get("title"), f.get("file")
         # a finding GitLab refused inline went up as a plain note naming the file in its body
         return bool(title) and any(
             title in body and (path == file if path else not file or f"`{file}" in body)
-            and (line is None or line == f.get("line"))
-            for path, body, line in raised)
+            and (not same_line or line == f.get("line"))
+            for path, body, same_line, line in raised)
     return [f for f in findings if not seen(f)]
 
 

@@ -24,10 +24,10 @@ class Repo:
         self.path = d.name
         self.git("init", "-q", "-b", "main")
 
-    def git(self, *args: str) -> str:
+    def git(self, *args: str, input: str | None = None) -> str:
         return subprocess.run(["git", "-C", self.path, "-c", "user.name=t", "-c",
                                "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
-                              check=True, capture_output=True, text=True).stdout.strip()
+                              check=True, capture_output=True, text=True, input=input).stdout.strip()
 
     def commit(self, files: dict) -> str:
         from pathlib import Path

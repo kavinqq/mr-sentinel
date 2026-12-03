@@ -1,9 +1,11 @@
 """Tests for fetch_mr.build_context and post_comment.post_findings (IO mocked)."""
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest import mock
 
 import fetch_mr
@@ -146,6 +148,21 @@ class TestFillMissingDiffs(unittest.TestCase):
         self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["c.ts"])
         self.assertEqual(ctx["stats"]["files"], 2)
 
+    def test_overflow_with_a_path_that_is_not_utf8_fails_closed(self):
+        """It could not be written to mr_context.json (Codex final check 2026-12-03)."""
+        repo = Repo(self)
+        base = repo.commit({"a.ts": "x\n"})
+        blob = repo.git("hash-object", "-w", "--stdin", input="y\n")
+        # APFS refuses the name on disk: write it straight into the index
+        name = os.fsdecode(b"legacy-\xff.py")
+        repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        repo.git("commit", "-q", "-m", "c")       # not commit(): its `add -A` would drop it
+        head = repo.git("rev-parse", "HEAD")
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "overflow": True, "stats": {},
+               "changes": [{"old_path": "a.ts", "new_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]}
+        self.assertIsNone(fetch_mr.fill_missing_diffs(ctx, repo.path))
+
     def test_overflow_without_a_clone_fails_closed(self):
         ctx = self.ctx([{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@\n+x\n"}])
         ctx["overflow"] = True
@@ -214,6 +231,24 @@ class TestFillMissingDiffsPaths(unittest.TestCase):
         ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
                "stats": {}, "changes": [{"old_path": "lib/sub", "new_path": "vendor/sub", "diff": ""}]}
         self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), [])
+
+    def test_a_symlink_replaced_by_a_file_keeps_the_new_content(self):
+        repo = Repo(self)
+        (Path(repo.path) / "target.py").write_text("x\n")
+        (Path(repo.path) / "deploy.py").symlink_to("target.py")
+        base = repo.commit({})
+        (Path(repo.path) / "deploy.py").unlink()
+        head = repo.commit({"deploy.py": "print('deploy')\n"})
+        ctx = {"diff_refs": {"base_sha": base, "head_sha": head}, "target_branch": "main",
+               "stats": {}, "changes": [{"old_path": "deploy.py", "new_path": "deploy.py", "diff": ""}]}
+        self.assertEqual(fetch_mr.fill_missing_diffs(ctx, repo.path), ["deploy.py"])
+        self.assertIn("+print('deploy')", ctx["changes"][0]["diff"])
+
+    def test_a_clone_configured_without_diff_prefixes_still_fills(self):
+        self.repo.git("config", "diff.noprefix", "true")
+        filled, changes = self.fill(("src/i.ts", "src/i.ts"))
+        self.assertEqual(filled, ["src/i.ts"])
+        self.assertIn("+B\n", changes[0]["diff"])
 
     def test_bytes_that_are_not_utf8_do_not_break_the_fill(self):
         filled, changes = self.fill(("big5.txt", "big5.txt"))

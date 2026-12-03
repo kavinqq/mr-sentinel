@@ -1,7 +1,6 @@
 """Fetch MR diff + metadata, drop noise files, and produce the context the AI engine reads."""
 import argparse
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -75,37 +74,31 @@ def _has_commit(local: str, sha: str | None) -> bool:
 
 
 def _hunks(patch: bytes) -> str:
-    """GitLab's `diff` starts at the first hunk header; "" when git shows no hunk
-    (binary, pure rename or mode only)."""
+    """Every hunk of the patch, headers dropped (GitLab's `diff` starts at the first
+    hunk); "" when git shows no hunk (binary, pure rename or mode only). One path can
+    have two sections, e.g. a symlink replaced by a file."""
     text = patch.decode("utf-8", "replace")
-    if text.startswith("@@"):
-        return text
-    at = text.find("\n@@")
-    return text[at + 1:] if at >= 0 else ""
+    hunks = []
+    for section in ("\n" + text).split("\ndiff --git ")[1:]:
+        at = section.find("\n@@")
+        if at >= 0:
+            hunks.append(section[at + 1:])
+    return "".join(hunks)
 
 
 def _file_patch(local: str, base: str, head: str, change: dict) -> bytes | None:
-    """This change's own section of the patch, b"" when git shows it no change.
-
-    A pathspec also matches everything under a directory of that name (a file
-    `rules` deleted, `rules/check.py` added), so the section is picked by its
-    header. A rename is paired with -M at 1% so git reports it as GitLab did; a
-    moved submodule then needs no submodule objects. None when the output has
-    sections but none is this file's (fail closed rather than guess)."""
-    old, new = change.get("old_path") or change.get("new_path"), change.get("new_path") or change.get("old_path")
-    renamed = old != new
-    out = _git(local, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-               "--find-renames=1%" if renamed else "--no-renames", base, head, "--",
-               *dict.fromkeys(f":(literal){p}" for p in (old, new)))
-    if out.returncode != 0:
-        return None
-    if not out.stdout:
-        return b""
-    header = os.fsencode(f"diff --git a/{old} b/{new}")
-    for section in (b"\n" + out.stdout).split(b"\ndiff --git ")[1:]:
-        if b"diff --git " + section.split(b"\n", 1)[0] == header:
-            return b"diff --git " + section
-    return None
+    """The patch of this change's path alone. A pathspec also matches everything
+    under a directory of that name (file `rules` deleted, `rules/check.py` added),
+    so that is excluded. A rename is paired with -M at 1% so git reports it as GitLab
+    did; a moved submodule then needs no submodule objects."""
+    old = change.get("old_path") or change.get("new_path")
+    new = change.get("new_path") or change.get("old_path")
+    paths = list(dict.fromkeys((old, new)))
+    out = _git(local, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+               "--find-renames=1%" if old != new else "--no-renames", base, head, "--",
+               *(f":(literal){p}" for p in paths),
+               *(f":(exclude,literal){p}/" for p in paths))
+    return out.stdout if out.returncode == 0 else None
 
 
 def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict] | None:
@@ -114,8 +107,10 @@ def _left_out(local: str, base: str, head: str, listed: list[dict]) -> list[dict
     if out.returncode != 0:
         return None
     seen = {c.get("new_path") or c.get("old_path") for c in listed}
-    # os.fsdecode keeps undecodable bytes, so the path round-trips into git unchanged
-    fields = [os.fsdecode(f) for f in out.stdout.split(b"\0")]
+    try:
+        fields = out.stdout.decode("utf-8").split("\0")
+    except UnicodeDecodeError:
+        return None           # mr_context.json cannot hold the path: fail closed
     extra, k = [], 0
     while k < len(fields) and fields[k]:
         status = fields[k]
