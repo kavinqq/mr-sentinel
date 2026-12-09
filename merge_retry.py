@@ -21,6 +21,7 @@ from logging.handlers import RotatingFileHandler
 
 import blocks
 import commands
+import final_gates
 import gitlab_client
 from history import parse as history_parse
 import review_common
@@ -95,6 +96,12 @@ def _override(config: dict, project: str, mr: dict, work, user_id: str, say) -> 
         return False
     meta = reviewer.read_review_meta(work)
     guard = meta.get("guard")
+    if (meta.get("head_sha") == mr.get("sha") and reviewer._same_change(guard, mr)
+            and guard.get("too_big")):
+        say(f":no_entry: `{project}` !{mr['iid']}:{final_gates.TOO_BIG} — ✅ 放行只會關留言,"
+            f"不能略過沒跑的檢查(重審也一樣跑不完);請人工看過後到 GitLab 手動合併"
+            f"\n{mr.get('web_url') or ''}")
+        return False
     if meta.get("head_sha") != mr.get("sha") or (
             guard is not None and not (reviewer._same_change(guard, mr) and guard.get("ok"))):
         say(f":no_entry: `{project}` !{mr['iid']}:最新的 commit 還沒完整 review 過,"

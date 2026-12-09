@@ -192,6 +192,19 @@ class TestOverride(unittest.TestCase):
         self.assertEqual(len(h.thread("r1")["notes"]), 1)
         self.assertIn("mrs:rerun:auto", [b["action_id"] for b in h.said[-1][1]])
 
+    def test_guard_too_big_to_run_says_so_and_offers_no_rerun(self):
+        """cronguard !1: ✅ on a change too big for the guard answered "按重審", which
+        can never get past it."""
+        h = Harness({**DEEP, "guard": {**UNSURE_GUARD, "ok": False, "too_big": True}},
+                    [ai_thread("r1")])
+        h.run(waived_by="U1")
+        self.assertNotIn("override", h.meta_after)
+        h.merge.assert_not_called()
+        text, buttons = h.said[-1]
+        self.assertIn("變更太大,需要人工把關", text)
+        self.assertIn("GitLab 手動合併", text)
+        self.assertFalse(buttons)
+
     def test_audit_note_lists_each_released_comment_and_its_state(self):
         h = Harness(DEEP, [ai_thread("r1", replied=True, rejected=True)]).run(waived_by="U1")
         note = h.note.call_args.args[4]
