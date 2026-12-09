@@ -938,6 +938,22 @@ class TestFinalGatesInReview(ReviewHarness, unittest.TestCase):
         self.assertFalse(meta["guard"]["ok"])
         m["try_auto_merge"].assert_not_called()
 
+    def test_too_big_for_the_guard_asks_for_a_human_not_a_rerun(self):
+        """cronguard !1 (100k added lines): "按重審" sent the developer round a loop
+        that can never finish."""
+        import final_gates
+        too_big = final_gates.Outcome(rule=[], guard=None, problem=final_gates.TOO_BIG,
+                                      too_big=True)
+        _, m, meta = self.review({"findings": []}, too_big)
+        text = m["_slack_say_verdict"].call_args.args[1]
+        buttons = m["_slack_say_verdict"].call_args.args[4]
+        self.assertIn("變更太大,需要人工把關", text)
+        self.assertNotIn("重審」再跑一次", text)
+        self.assertFalse(any("rerun" in str(b) for b in buttons))
+        self.assertEqual(self.statuses(m)[-1], "failed")
+        self.assertTrue(meta["guard"]["too_big"])
+        m["try_auto_merge"].assert_not_called()
+
     def test_mr_outside_release_branches_skips_the_final_gates(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -1281,6 +1297,25 @@ class TestUnfinishedBlocksTheRelease(unittest.TestCase):
             self.assertEqual(REAL_RELEASE_BLOCKER(cfg, "http://gl", "t", "g/p", MR_HEAD),
                              reviewer.UNFINISHED)
 
+    def test_a_guard_too_big_to_run_is_its_own_blocker(self):
+        cfg = {"review": {"release_guard": {"test_hosts": ["uat.example"]}}}
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(reviewer, "REVIEWS_DIR", Path(d)), \
+             mock.patch.object(reviewer, "gitlab_client") as gl:
+            gl.get_project.return_value = {"default_branch": "master"}
+            gl.get_mr_changes.return_value = {"changes": []}
+            (Path(d) / "100").mkdir()
+            reviewer.write_review_meta(Path(d) / "100", "deep", "h", 0,
+                                       {"head_sha": "h", "target_branch": "master", "ok": False,
+                                        "leaks": 0, "too_big": True}, "master")
+            with mock.patch.object(reviewer.artifact_gate, "collect", return_value=[]):
+                blocker = REAL_RELEASE_BLOCKER(cfg, "http://gl", "t", "g/p", MR_HEAD)
+        self.assertEqual(blocker, reviewer.TOO_BIG)
+        self.assertNotIn(blocker, reviewer.RERUN_BLOCKERS)
+        why, next_step = reviewer.blocker_text(blocker)
+        self.assertEqual(why, "變更太大,需要人工把關")
+        self.assertNotIn(reviewer.RERUN_HINT, next_step)
+
 
 class TestBlockedMergeMessage(unittest.TestCase):
     """A clean MR that did not merge says why in plain words, with a way forward."""
@@ -1365,7 +1400,7 @@ class TestBlockedMergeMessage(unittest.TestCase):
                         "pipeline missing", "pipeline is for an older commit",
                         "pipeline failed", "pipeline running",
                         "test-marker rule could not read the diff", "test-only code in 2 file(s)",
-                        reviewer.NOT_REVIEWED, reviewer.UNFINISHED,
+                        reviewer.NOT_REVIEWED, reviewer.UNFINISHED, reviewer.TOO_BIG,
                         f"{reviewer.OPEN_COMMENTS}1"):
             with self.subTest(blocker=blocker):
                 why, next_step = reviewer.blocker_text(blocker)

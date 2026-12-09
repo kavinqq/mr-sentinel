@@ -193,6 +193,8 @@ def try_auto_merge(config: dict, base: str, token: str, project_path: str, iid, 
         why, next_step = blocker_text(blocker)
         if blocker == "new commits since review":
             buttons = blocks.rerun_buttons(project_path, iid, label="🔁 重審最新 commit")
+        elif blocker == TOO_BIG:
+            buttons = []
         elif blocker in RERUN_BLOCKERS:
             buttons = blocks.rerun_buttons(project_path, iid, label="🔁 重審") + retry_merge
         elif blocker.startswith(OPEN_COMMENTS):
@@ -432,7 +434,7 @@ def _release_blocker(config: dict, base: str, token: str, project_path: str,
     if not _same_change(guard, mr):
         return NOT_REVIEWED
     if not guard.get("ok"):
-        return UNFINISHED
+        return TOO_BIG if guard.get("too_big") else UNFINISHED
     # comments posted for this head — by this run or an earlier one — must all be
     # closed, even when this run found nothing: a rerun that stays quiet about an
     # open one does not answer it
@@ -528,6 +530,7 @@ STATUS_SETTLE_TRIES = 5
 STATUS_SETTLE_SECONDS = 2
 NOT_REVIEWED = "latest commit not fully reviewed"
 UNFINISHED = "review did not finish"
+TOO_BIG = "change too big for the release guard"
 OPEN_COMMENTS = "open review comments: "
 RETARGETED = "target branch changed since review"
 RERUN_BLOCKERS = (NOT_REVIEWED, UNFINISHED, RETARGETED, "test-marker rule could not read the diff")
@@ -567,6 +570,8 @@ def blocker_text(blocker: str) -> tuple[str, str]:
         return "最新的 commit 還沒完整 review 過", RERUN_HINT
     if blocker == UNFINISHED:
         return "上次 review 有一部分沒跑完", RERUN_HINT
+    if blocker == TOO_BIG:
+        return final_gates.TOO_BIG, "請 admin 人工看過後到 GitLab 手動合併(重審也一樣跑不完)"
     if blocker.startswith(OPEN_COMMENTS):
         return (f"還有 {blocker[len(OPEN_COMMENTS):]} 則 review 留言沒處理完",
                 f"照意見改好的 push 上去;不用改的在那則留言底下回覆理由,"
@@ -1086,13 +1091,16 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
         # 9. completion message
         # a check that did not finish, or a comment GitLab refused, needs a plain rerun:
         # 重新檢查 only re-reviews once the code changed
-        incomplete = not outcome.ok or posted < len(findings)
+        incomplete = (not outcome.ok and not outcome.too_big) or posted < len(findings)
         buttons = (blocks.rerun_buttons(project_path, iid, label="🔁 重審")
-                   if incomplete or not posted else [])
+                   if incomplete or not (posted or outcome.too_big) else [])
         if posted:
             buttons += blocks.check_buttons(project_path, iid) + blocks.waive_buttons(project_path, iid)
         text = completion_text(project_path, iid, web_url, findings, posted, language, mode)
-        if not outcome.ok:
+        if outcome.too_big:
+            text += (f"\n:warning: {final_gates.TOO_BIG}"
+                     f"(重審也一樣跑不完,請 admin 人工看過後到 GitLab 手動合併)")
+        elif not outcome.ok:
             text += "\n:warning: 有一部分檢查沒跑完,按「🔁 重審」再跑一次"
         if posted < len(findings):
             text += (f"\n:warning: {len(findings) - posted} 則留言沒發成功"

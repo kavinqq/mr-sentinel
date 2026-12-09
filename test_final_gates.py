@@ -105,6 +105,9 @@ class TestRun(unittest.TestCase):
         out, engine = self.run_gates(changes, clean, cfg=cfg)
         self.assertFalse(out.ok)
         self.assertEqual(engine.batches, [])
+        self.assertTrue(out.too_big)
+        self.assertTrue(out.record("h", "master")["too_big"])
+        self.assertEqual(final_gates.status(out), ("failed", "變更太大,需要人工把關"))
 
 
 class TestMinifiedBundles(unittest.TestCase):

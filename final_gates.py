@@ -24,6 +24,8 @@ import release_guard
 STATUS_NAME = "mr-sentinel/release-gate"
 GUARD_WORKERS = 3
 DEFAULT_TARGET_BRANCHES = ("master", "main")
+# a rerun cannot get past this one, so it must never read as "rerun"
+TOO_BIG = "變更太大,需要人工把關"
 
 log = logging.getLogger("mr_sentinel.final_gates")
 
@@ -33,6 +35,7 @@ class Outcome:
     rule: list | None            # None: the diff could not be read
     guard: list | None           # None: the guard did not complete
     problem: str = ""
+    too_big: bool = False
 
     @property
     def findings(self) -> list:
@@ -49,8 +52,11 @@ class Outcome:
     def record(self, head_sha: str, target_branch: str | None) -> dict:
         """What review_meta.json keeps for _release_blocker. The same head into a
         different branch is a different diff, so the verdict is bound to both."""
-        return {"head_sha": head_sha, "target_branch": target_branch,
-                "ok": self.ok, "leaks": len(self.findings)}
+        record = {"head_sha": head_sha, "target_branch": target_branch,
+                  "ok": self.ok, "leaks": len(self.findings)}
+        if self.too_big:
+            record["too_big"] = True
+        return record
 
 
 def applies(target_branch: str | None, review_cfg: dict, default_branch: str | None) -> bool:
@@ -114,8 +120,7 @@ def run(engine, work: Path, ctx: dict, local: str | None, wt, review_cfg: dict) 
         guard_cfg.get("max_diff_lines", release_guard.DEFAULT_MAX_LINES),
         guard_cfg.get("max_batches", release_guard.DEFAULT_MAX_BATCHES))
     if batches is None:
-        return Outcome(rule=rule, guard=None,
-                       problem="變更太大,release guard 無法完整看完,需要人工把關")
+        return Outcome(rule=rule, guard=None, problem=TOO_BIG, too_big=True)
 
     with ThreadPoolExecutor(max_workers=GUARD_WORKERS) as pool:
         results = list(pool.map(lambda b: _guard_batch(engine, work, b, wt, review_cfg), batches))
@@ -129,6 +134,8 @@ def run(engine, work: Path, ctx: dict, local: str | None, wt, review_cfg: dict) 
 
 def status(outcome: Outcome) -> tuple[str, str]:
     """(GitLab commit status state, description)."""
+    if outcome.too_big:
+        return "failed", TOO_BIG
     if not outcome.ok:
         return "failed", f"review 沒跑完,請重審:{outcome.problem}"[:255]
     if outcome.findings:
