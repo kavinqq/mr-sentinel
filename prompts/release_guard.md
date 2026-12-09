@@ -74,6 +74,16 @@ mark one `sure` only when you can see it harms production.
   imports or references to it from non-test code and found none. A folder or file
   name (`mocks/`, `__tests__/`, `*.test.ts`) alone proves nothing — production
   code can import it. If anything outside tests references it, it ships.
+- It is gated by the backend's `DEBUG` setting: every way into it is closed unless
+  `settings.DEBUG` is true — a permission class or a check at the top of the view
+  that refuses when it is false, a route registered only under `if settings.DEBUG`,
+  a value picked by `DEBUG`. Production runs with `DEBUG` off (the team's rule):
+  take that as known and do not ask anyone to confirm it, even though the value
+  lives outside the repository. Cite the gate's file:line. It is still a leak when
+  any route, task, command or other caller reaches the same code without that
+  gate (Grep the callers), when the check is inverted or OR-ed with something
+  else, or when the switch is not the backend's `DEBUG` (a custom env flag, a
+  frontend build variable, a query parameter) — those follow the next rule.
 - The value is chosen by an environment switch AND you can see, in the checkout,
   the production value of that switch (a settings module, a committed production
   config, a build script) and it does not select the test value. If the
