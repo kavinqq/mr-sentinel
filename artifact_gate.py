@@ -24,10 +24,29 @@ _MARKERS = re.compile(
 # leftover; only the phrase is blanked, so another marker on the line still hits
 _TEST_SUITE_HELPER = re.compile(r"(單元|整合|自動化|e2e)\s*測試用", re.IGNORECASE)
 
+# A comment that states its DEBUG gate describes a deliberate UAT tool (pocketms-backend
+# !359/!374); the release guard reads the code and checks that gate. Only these weak
+# words are blanked and only on a whole-line comment: buttons, accounts, "remove
+# before release" and English notes still hit, and so does code after the gate.
+_WEAK_MARKERS = re.compile(r"測試用|(僅|只)供?測試")
+_COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|\"\"\"|'''|<!--|\{/\*)")
+_STATES_DEBUG_GATE = re.compile(
+    r"(僅|只)(在|有)?\s*(settings\.)?DEBUG(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])DEBUG\s*==?\s*True\b")
+
+# An error code named DEBUG_ONLY (drip !1) is a name, not a note: a member of a
+# CamelCase class or enum, a code tuple or string, or quoted in docs. A flag still
+# hits: assigned a literal, read off settings, or tested bare, it may be what
+# switches a test path on.
+_UPPER_ONLY_NAME = re.compile(r"^(DEBUG|TEST|TESTING)_ONLY$")
+_USED_AS_NAME_BEFORE = re.compile(r"((?<![A-Za-z0-9_])[A-Z][a-z][A-Za-z0-9_]*\.|`|\|\s*)$")
+_USED_AS_NAME_AFTER = re.compile(r"^(`|\s*\||\s*=\s*[(\"'])")
+
 _TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|__mocks?__|mocks?|e2e|playwright|fixtures)/"
     r"|\.(test|spec|stories|mock)\.[^/]+$"
-    r"|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(^|/)conftest\.py$|(^|/)playwright\.config\.[^/]+$"
+    r"|(^|/)test_[^/]*\.py$|_test\.(py|go)$|(^|/)tests\.py$|(^|/)conftest\.py$"
+    r"|(^|/)playwright\.config\.[^/]+$"
 )
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -81,6 +100,11 @@ def reference_tokens(path: str) -> list[str] | None:
     stem = name.rsplit(".", 1)[0]
     if stem.split(".")[0] in _ENTRY_STEMS:
         return None
+    if name == "tests.py":
+        # Django's per-app test module: "tests" alone is in every README, so it is
+        # named by its package; a relative import names no package at all
+        package = path.rsplit("/", 2)[-2] if "/" in path else None
+        return [f"{package}/tests", f"{package}.tests", "import tests"] if package else None
     folder = _TEST_DIR.search(path)
     if folder:
         return [f"{folder.group(2)}/{stem}", f"{folder.group(2)}.{stem}"]
@@ -113,8 +137,19 @@ def exempt_test_files(local: str | None, head: str, paths: list[str]) -> set[str
 
 
 def marker_in(line: str) -> str | None:
-    match = _MARKERS.search(_TEST_SUITE_HELPER.sub("", line))
-    return match.group(0) if match else None
+    text = _TEST_SUITE_HELPER.sub("", line)
+    if _COMMENT_LINE.match(text) and _STATES_DEBUG_GATE.search(text):
+        text = _WEAK_MARKERS.sub("", text)
+    for match in _MARKERS.finditer(text):
+        if not _is_constant_name(text, match):
+            return match.group(0)
+    return None
+
+
+def _is_constant_name(text: str, match: re.Match) -> bool:
+    return bool(_UPPER_ONLY_NAME.match(match.group(0))
+                and (_USED_AS_NAME_BEFORE.search(text[:match.start()])
+                     or _USED_AS_NAME_AFTER.match(text[match.end():])))
 
 
 def added_lines(diff: str):
@@ -133,9 +168,38 @@ def added_lines(diff: str):
             line_no += 1
 
 
-def scan(changes: list[dict], language: str, exempt: set[str] = frozenset()) -> list[dict]:
+_EVIDENCE_LINE = re.compile(r"^- `(?P<path>.+?):\d+` `(?P<text>.*)`$", re.MULTILINE)
+
+
+def settled_hits(discussions: list[dict], user_id, signature: str) -> set[tuple[str, str]]:
+    """(path, line text) of hits an earlier rule comment on this MR listed and whose
+    latest verdict accepted it on its reason — an argument or an admin ruling about the
+    code as it is. An accept as fixed, an old unmarked accept or a reject settles
+    nothing: the same text still there means the fix did not hold. Keyed on the exact
+    text as scan writes it into evidence, so any edit to the line is a new hit."""
+    settled = set()
+    for discussion in discussions:
+        if review_common.discussion_status(discussion, user_id) is None:
+            continue
+        if review_common.settled_as(discussion, user_id) != "reason":
+            continue
+        first = next(n for n in discussion["notes"] if not n.get("system"))
+        body = first.get("body") or ""
+        if signature not in body:
+            continue
+        settled |= {(m["path"], m["text"]) for m in _EVIDENCE_LINE.finditer(body)}
+    return settled
+
+
+def _evidence_text(line: str) -> str:
+    return line.strip()[:160]
+
+
+def scan(changes: list[dict], language: str, exempt: set[str] = frozenset(),
+         settled: set[tuple[str, str]] = frozenset()) -> list[dict]:
     """One high finding per file with added test-marker lines, anchored on the first hit.
-    `exempt`: verified test-only files (exempt_test_files)."""
+    `exempt`: verified test-only files (exempt_test_files). `settled`: hit lines already
+    accepted on this MR (settled_hits), left out so a push does not raise them again."""
     text = _TEXT["zh" if language.startswith("zh") else "en"]
     findings = []
     for c in changes:
@@ -143,11 +207,12 @@ def scan(changes: list[dict], language: str, exempt: set[str] = frozenset()) -> 
         if not path or path in exempt or never_ships(path):
             continue
         hits = [(n, line.strip(), m) for n, line in added_lines(c.get("diff"))
-                if (m := marker_in(line))]
+                if (m := marker_in(line)) and (path, _evidence_text(line)) not in settled]
         if not hits:
             continue
         first_line, snippet, marker = hits[0]
-        evidence = [f"- `{path}:{n}` `{s[:160]}`" for n, s, _ in hits] + [f"- {text['rule']}"]
+        evidence = ([f"- `{path}:{n}` `{_evidence_text(s)}`" for n, s, _ in hits]
+                    + [f"- {text['rule']}"])
         findings.append({
             "severity": "high",
             "category": "correctness",

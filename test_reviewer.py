@@ -1,4 +1,5 @@
 """Tests for reviewer pure helpers."""
+import contextlib
 import json
 import tempfile
 import unittest
@@ -570,6 +571,23 @@ LEAK = {"severity": "high", "category": "correctness", "title": "UAT host", "fil
         "line": 9, "gate": "release_guard"}
 
 
+def rule_thread(path, line_text, verdict, head="h0"):
+    """A rule comment the bot posted on an earlier head, answered and judged."""
+    import artifact_gate
+    [hit] = artifact_gate.scan([{"new_path": path, "diff": f"@@ -0,0 +1 @@\n+{line_text}\n"}],
+                               "zh-TW")
+    body = rc.format_comment_body({**hit, "gate_head": head},
+                                  reviewer.build_signature(reviewer.GATE_LABEL))
+    markers = {"reason": [rc.APPEAL_ACCEPT, rc.APPEAL_REASON],
+               "fixed": [rc.APPEAL_ACCEPT, rc.APPEAL_FIXED]}[verdict]
+    return {"id": f"rule-{verdict}", "notes": [
+        {"id": 1, "author": {"id": 7}, "body": body, "resolvable": True, "resolved": True,
+         "position": {"new_path": path, "new_line": 1}},
+        {"id": 2, "author": {"id": 99}, "body": "DEBUG 擋住了", "resolvable": True, "resolved": True},
+        {"id": 3, "author": {"id": 7}, "resolvable": True, "resolved": True,
+         "body": "\n".join(["判定", rc.APPEAL_SIGNATURE, *markers])}]}
+
+
 def outcome(rule=(), guard=(), broken=False):
     import final_gates
     return final_gates.Outcome(rule=list(rule), guard=None if broken else list(guard),
@@ -704,6 +722,18 @@ class TestFinalGatesInReview(ReviewHarness, unittest.TestCase):
             reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
         gate_ctx = reviewer.final_gates.run.call_args.args[2]
         self.assertEqual([r["file"] for r in gate_ctx["already_raised"]], ["a.py"])
+
+    def test_the_gate_is_told_which_rule_hits_were_accepted_on_their_reason(self):
+        """pocketms-backend !374: the same 4 rule hits re-posted on 7 pushes, each accepted."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        m = self.patches(d.name, outcome())
+        m["gitlab_client"].list_discussions.return_value = [rule_thread("a.py", "# 測試用", "reason")]
+        with mock.patch.object(reviewer, "_review_with_confirmation",
+                               return_value=({"findings": []}, "deep")):
+            reviewer.run_review("g/app", 5, 100, self.CFG, {}, False)
+        self.assertEqual(reviewer.final_gates.run.call_args.kwargs["rule_settled"],
+                         {("a.py", "# 測試用")})
 
     def test_a_failed_review_never_leaves_the_status_green(self):
         """Codex P2: a clean gate set success, and the failed review returned early."""
@@ -1095,7 +1125,7 @@ class TestReleaseAutoMergeRail(unittest.TestCase):
     PASSED = {"head_sha": "h", "target_branch": "master", "ok": True, "leaks": 0}
 
     def _merge(self, changes, guard_meta, cfg=None, hits=(), threads=(), override=None,
-               reviewed_target=None, probe=None):
+               reviewed_target=None, probe=None, real_scan=False):
         def blocker(*a):
             verdict = REAL_RELEASE_BLOCKER(*a)
             if probe is not None:
@@ -1106,7 +1136,8 @@ class TestReleaseAutoMergeRail(unittest.TestCase):
              mock.patch.object(reviewer, "_release_blocker", side_effect=blocker), \
              mock.patch.object(reviewer.artifact_gate, "collect", return_value=changes), \
              mock.patch.object(reviewer.artifact_gate, "exempt_test_files", return_value=set()), \
-             mock.patch.object(reviewer.artifact_gate, "scan", return_value=list(hits)), \
+             (contextlib.nullcontext() if real_scan else
+              mock.patch.object(reviewer.artifact_gate, "scan", return_value=list(hits))), \
              mock.patch.object(reviewer, "gitlab_client") as gl, \
              mock.patch.object(reviewer, "_slack_say"):
             if guard_meta is not None:
@@ -1141,6 +1172,18 @@ class TestReleaseAutoMergeRail(unittest.TestCase):
         gl = self._merge([], self.PASSED, hits=[GATE_HIT])
         gl.merge_mr.assert_not_called()
         gl.post_note.assert_called_once()
+
+    def test_a_rule_hit_accepted_on_its_reason_on_an_earlier_head_does_not_hold(self):
+        hit = [{"new_path": "a.py", "diff": "@@ -0,0 +1 @@\n+# 測試用\n"}]
+        gl = self._merge(hit, self.PASSED, threads=[rule_thread("a.py", "# 測試用", "reason")],
+                         real_scan=True)
+        gl.merge_mr.assert_called_once()
+
+    def test_a_rule_hit_accepted_as_fixed_still_holds_while_the_line_is_there(self):
+        hit = [{"new_path": "a.py", "diff": "@@ -0,0 +1 @@\n+# 測試用\n"}]
+        gl = self._merge(hit, self.PASSED, threads=[rule_thread("a.py", "# 測試用", "fixed")],
+                         real_scan=True)
+        gl.merge_mr.assert_not_called()
 
     def test_rail_scans_build_output_from_the_api_diff(self):
         bundle = {"new_path": "dist/app.js", "diff": "@@ -0,0 +1 @@\n+x\n"}

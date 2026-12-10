@@ -423,7 +423,11 @@ def _release_blocker(config: dict, base: str, token: str, project_path: str,
         return "test-marker rule could not read the diff"
     exempt = artifact_gate.exempt_test_files(local, diff_refs.get("head_sha", ""),
                                              [c["new_path"] for c in changes if c.get("new_path")])
-    hits = artifact_gate.scan(changes, review_cfg.get("language", "en"), exempt)
+    me = gitlab_client.get_current_user(base, token)["id"]
+    discussions = gitlab_client.list_discussions(base, token, project_path, mr["iid"])
+    hits = artifact_gate.scan(changes, review_cfg.get("language", "en"), exempt,
+                              artifact_gate.settled_hits(discussions, me,
+                                                         build_signature(GATE_LABEL)))
     meta = read_review_meta(REVIEWS_DIR / str(mr.get("id")))
     guard = meta.get("guard")
     # a hit this head's review already posted is a comment like any other (answered
@@ -438,9 +442,7 @@ def _release_blocker(config: dict, base: str, token: str, project_path: str,
     # comments posted for this head — by this run or an earlier one — must all be
     # closed, even when this run found nothing: a rerun that stays quiet about an
     # open one does not answer it
-    me = gitlab_client.get_current_user(base, token)["id"]
-    states = [review_common.discussion_status(d, me)
-              for d in gitlab_client.list_discussions(base, token, project_path, mr["iid"])
+    states = [review_common.discussion_status(d, me) for d in discussions
               if review_common.gate_head(d) == mr.get("sha")]
     open_count = sum(state != "closed" for state in states)
     if open_count:
@@ -974,7 +976,10 @@ def run_review(project_path: str, iid, mr_id, config: dict, state: dict, dry_run
         # the gate re-reads the whole MR every time (nothing chains, nothing is missed),
         # but what was settled with the developer stays settled unless that code changed
         outcome = (final_gates.run(engine, work, {**ctx, "already_raised": settled}, local, wt,
-                                   review_cfg) if gated
+                                   review_cfg,
+                                   rule_settled=artifact_gate.settled_hits(
+                                       answered, me["id"], build_signature(GATE_LABEL)))
+                   if gated
                    else final_gates.NOT_APPLICABLE)
         # a later round posts new findings only on code changed since the last one.
         # Rule hits are exempt: a hit never posted holds the merge on its own

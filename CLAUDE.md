@@ -40,6 +40,13 @@ adversarial two-model AI code review (see README.md and docs/ARCHITECTURE.md).
   test-marker rule is re-run at merge: a hit this head's review posted is a
   comment like any other (appeal / ✅, owner's call 2026-10-22 after a comment
   merely mentioning 測試用 blocked !66); a hit it never posted holds on its own.
+  A hit line accepted on its reason (appeal or ✅, not "fixed") on any earlier head
+  of the MR is not raised again while its file and exact text stay the same
+  (`artifact_gate.settled_hits`; owner's call 2026-12-10, after pocketms-backend !374
+  re-posted the same 4 accepted hits on 7 pushes). The rule also skips 測試用 /
+  供測試 on a whole-line comment that states its DEBUG gate (僅 DEBUG, DEBUG=True)
+  and a `DEBUG_ONLY` that is a class member, code tuple or quoted name — never a
+  button, account, "remove before release" or a flag.
   Settled findings stay settled (owner's call, 2026-11-05, after !60's gate gave 7,
   8, then 12 comments on one commit): every review — the gate included — still
   reads the whole MR, but gets `already_raised` and must not raise those again

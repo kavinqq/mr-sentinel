@@ -47,6 +47,15 @@ class TestRun(unittest.TestCase):
             out = final_gates.run(engine, Path(d), CTX, "/clone", Path(d) / "wt", cfg)
         return out, engine
 
+    def test_a_rule_hit_settled_on_its_reason_does_not_fail_the_gate(self):
+        engine = FakeEngine(clean)
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(final_gates.artifact_gate, "collect", return_value=[MARKER, PLAIN]), \
+             mock.patch.object(final_gates.artifact_gate, "exempt_test_files", return_value=set()):
+            out = final_gates.run(engine, Path(d), CTX, "/clone", Path(d) / "wt", CFG,
+                                  rule_settled={("a.tsx", "App測試用按鈕")})
+        self.assertTrue(out.passed)
+
     def test_clean_change_passes(self):
         out, _ = self.run_gates([PLAIN], clean)
         self.assertTrue(out.passed)
